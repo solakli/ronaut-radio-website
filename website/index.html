@@ -205,107 +205,6 @@
             transform: translateZ(0);
         }
 
-        /* Audio-reactive visuals */
-        #audio-overlay {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            pointer-events: none;
-            z-index: 50;
-            /* Safari/iOS: force GPU layer */
-            -webkit-transform: translateZ(0);
-            transform: translateZ(0);
-        }
-
-
-        #edge-pulse {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            pointer-events: none;
-            box-shadow: inset 0 0 60px rgba(255, 255, 255, 0);
-            transition: box-shadow 0.1s ease-out;
-        }
-
-        /* Energy meter - intensity bar directly below waveform */
-        #energy-meter {
-            position: absolute;
-            bottom: 8px;
-            right: 20px;
-            width: 280px;
-            height: 3px;
-            background: rgba(255, 255, 255, 0.2);
-            overflow: hidden;
-            border-radius: 2px;
-        }
-
-        #energy-bar {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, #fff, #ff6b6b);
-            transition: width 0.05s ease-out;
-            border-radius: 2px;
-        }
-
-        /* AM-style waveform visualizer - stacked directly above energy meter */
-        #waveform-container {
-            position: absolute;
-            bottom: 11px; /* 8px (energy-meter bottom) + 3px (energy-meter height) = 11px */
-            right: 20px;
-            width: 280px;
-            height: 70px;
-            pointer-events: none;
-            z-index: 9999;
-            /* Safari/iOS: force GPU layer to appear above video */
-            -webkit-transform: translateZ(0);
-            transform: translateZ(0);
-            -webkit-backface-visibility: hidden;
-            backface-visibility: hidden;
-        }
-
-        #waveform-canvas {
-            width: 100%;
-            height: 100%;
-            opacity: 0.9;
-            /* Safari: ensure canvas renders */
-            -webkit-transform: translateZ(0);
-            transform: translateZ(0);
-        }
-
-        /* Energy meter also needs higher z-index for Safari */
-        #energy-meter {
-            z-index: 9998;
-            -webkit-transform: translateZ(0);
-            transform: translateZ(0);
-        }
-
-        /* Mobile: hide waveform (doesn't work reliably on mobile) */
-        @media (max-width: 767px) {
-            #waveform-container {
-                display: none !important;
-            }
-
-            #waveform-canvas {
-                display: none !important;
-            }
-
-            #energy-meter {
-                display: none !important;
-            }
-        }
-
-        @media (max-width: 480px) {
-            #waveform-container,
-            #waveform-canvas,
-            #energy-meter {
-                display: none !important;
-            }
-        }
-
         #ticker {
             color: white;
             font-size: 16px;
@@ -344,13 +243,11 @@
 
         /* The native video controls cover the bottom of the frame while the player is paused
            or the pointer is active over it; fade the bottom overlays out of their way then */
-        #ticker, #current-track, #waveform-container, #energy-meter {
+        #ticker, #current-track {
             transition: opacity 0.25s ease;
         }
         #player-container.controls-up #ticker,
-        #player-container.controls-up #current-track,
-        #player-container.controls-up #waveform-container,
-        #player-container.controls-up #energy-meter {
+        #player-container.controls-up #current-track {
             opacity: 0;
         }
 
@@ -3022,18 +2919,11 @@
             <video id="ronaut-player" class="video-js vjs-default-skin" autoplay controls muted playsinline webkit-playsinline x5-playsinline x-webkit-airplay="allow" preload="none" crossorigin="anonymous" poster="https://ronautradio.la/assets/silver-surfer.png">
                 <source src="https://stream.ronautradio.la/live/abr/master.m3u8" type="application/x-mpegURL" />
             </video>
-            <div id="audio-overlay">
-                <div id="edge-pulse"></div>
-            </div>
             <div id="overlay">
                 <div id="live-badge"><div id="live-dot"></div>LIVE</div>
                 <div id="ticker">Loading current set...</div>
                 <div id="current-track"></div>
                 <div id="listener-count"></div>
-                <div id="energy-meter"><div id="energy-bar"></div></div>
-                <div id="waveform-container">
-                    <canvas id="waveform-canvas"></canvas>
-                </div>
                 <div id="next-live-banner"></div>
             </div>
             <!-- SET PLAYING OVERLAY: shown when user returns to live view while a set is playing in background -->
@@ -3796,12 +3686,6 @@
             });
             video.play().catch(function(e) { console.log("Play prevented", e); });
         }
-        // Reset audio context for VOD - real waveform works with MP4
-        if (window.RonautAudio && window.RonautAudio.resetForVOD) {
-            setTimeout(function() {
-                window.RonautAudio.resetForVOD();
-            }, 500);
-        }
 
         ticker.textContent = 'Playing: ' + title;
         ticker.style.display = 'block';
@@ -3873,11 +3757,6 @@
         currentPickArt = null;
         logVodPlayOnPlay(video, null); // a pick that never played isn't logged when the stream plays
         RonautMedia.bind(video, false);
-
-        // Switch to demo mode for HLS (real audio analysis often fails with MSE)
-        if (window.RonautAudio && window.RonautAudio.setDemoMode) {
-            window.RonautAudio.setDemoMode();
-        }
 
         // Re-preload mini video for live stream (mobile)
         if (window.preloadMiniVideo) {
@@ -4920,317 +4799,6 @@
             video.crossOrigin = 'anonymous';
             initHls(video);
 
-            // Audio-reactive visuals
-            (function() {
-                var audioCtx = null;
-                var analyser = null;
-                var dataArray = null;
-                var timeDataArray = null;
-                var edgePulse = document.getElementById('edge-pulse');
-                var energyBar = document.getElementById('energy-bar');
-                var waveCanvas = document.getElementById('waveform-canvas');
-                var waveCtx = waveCanvas.getContext('2d');
-                var isAudioConnected = false;
-                var audioConnectionFailed = true; // Default to demo mode for HLS (VOD will enable real audio)
-                var smoothedWaveform = null; // For temporal smoothing
-                var demoPhase = 0; // For demo mode animation
-
-                // Only draw while someone can see it: the player on screen and playing. Otherwise every frame
-                // forced a layout and repainted the blurred edge glow, even paused or scrolled away.
-                var playerOnScreen = true, visualsIdle = false;
-                if ('IntersectionObserver' in window) {
-                    new IntersectionObserver(function(entries) {
-                        playerOnScreen = entries[entries.length - 1].isIntersecting;
-                    }).observe(video);
-                }
-
-                // Resize waveform canvas
-                function resizeWaveCanvas() {
-                    var container = document.getElementById('waveform-container');
-                    if (!container) return;
-                    var rect = container.getBoundingClientRect();
-                    var dpr = window.devicePixelRatio || 1;
-                    // Use rect dimensions which work better on mobile
-                    var w = rect.width || container.offsetWidth || 280;
-                    var h = rect.height || container.offsetHeight || 70;
-                    waveCanvas.width = w * dpr;
-                    waveCanvas.height = h * dpr;
-                    waveCanvas.style.width = w + 'px';
-                    waveCanvas.style.height = h + 'px';
-                    waveCtx.setTransform(1, 0, 0, 1, 0, 0);
-                    waveCtx.scale(dpr, dpr);
-                }
-                // Initial resize after a short delay (for mobile layout)
-                setTimeout(resizeWaveCanvas, 100);
-                window.addEventListener('resize', resizeWaveCanvas);
-                window.addEventListener('orientationchange', function() {
-                    setTimeout(resizeWaveCanvas, 200);
-                });
-
-                // Generate demo waveform data (when real audio isn't available)
-                function generateDemoWaveform(numPoints) {
-                    var points = [];
-                    demoPhase += 0.02;
-                    for (var i = 0; i < numPoints; i++) {
-                        // Combine multiple sine waves for organic feel
-                        var x = i / numPoints;
-                        var v = Math.sin(x * Math.PI * 4 + demoPhase) * 0.3;
-                        v += Math.sin(x * Math.PI * 2 + demoPhase * 0.7) * 0.2;
-                        v += Math.sin(x * Math.PI * 7 + demoPhase * 1.3) * 0.15;
-                        v += (Math.random() - 0.5) * 0.05; // Subtle noise
-                        points.push(v);
-                    }
-                    return points;
-                }
-
-                // Draw AM-style waveform - smooth, flowing, iconic
-                function drawWaveform() {
-                    var container = document.getElementById('waveform-container');
-                    if (!container) return;
-                    var rect = container.getBoundingClientRect();
-                    var w = rect.width || 280;
-                    var h = rect.height || 70;
-                    if (w < 10 || h < 10) return; // Don't draw if too small
-                    var centerY = h / 2;
-
-                    // Clear canvas
-                    waveCtx.clearRect(0, 0, w, h);
-
-                    var numPoints = 32; // Fewer points = smoother
-                    var rawPoints = [];
-
-                    // Use real audio data if available, otherwise use demo mode
-                    if (analyser && timeDataArray && isAudioConnected && !audioConnectionFailed) {
-                        analyser.getByteTimeDomainData(timeDataArray);
-                        var blockSize = Math.floor(timeDataArray.length / numPoints);
-
-                        for (var i = 0; i < numPoints; i++) {
-                            var sum = 0;
-                            var start = i * blockSize;
-                            // Average the block for smoothing
-                            for (var j = 0; j < blockSize; j++) {
-                                sum += timeDataArray[start + j];
-                            }
-                            var avg = sum / blockSize;
-                            var v = (avg - 128) / 128; // Normalize to -1 to 1
-                            rawPoints.push(v);
-                        }
-                    } else {
-                        // Demo mode: generate synthetic waveform
-                        rawPoints = generateDemoWaveform(numPoints);
-                    }
-
-                    // Temporal smoothing - blend with previous frame
-                    if (!smoothedWaveform) {
-                        smoothedWaveform = rawPoints.slice();
-                    } else {
-                        var smoothFactor = 0.7; // Higher = smoother/slower
-                        for (var s = 0; s < rawPoints.length; s++) {
-                            smoothedWaveform[s] = smoothedWaveform[s] * smoothFactor + rawPoints[s] * (1 - smoothFactor);
-                        }
-                    }
-
-                    // Build points for drawing
-                    var points = [];
-                    var sliceWidth = w / (smoothedWaveform.length - 1);
-                    for (var p = 0; p < smoothedWaveform.length; p++) {
-                        var x = p * sliceWidth;
-                        var y = centerY + smoothedWaveform[p] * (h * 0.6); // Scale amplitude (+50%)
-                        points.push({ x: x, y: y });
-                    }
-
-                    // Draw filled area with gradient (AM style)
-                    var gradient = waveCtx.createLinearGradient(0, 0, 0, h);
-                    gradient.addColorStop(0, 'rgba(255, 255, 255, 0)');
-                    gradient.addColorStop(0.3, 'rgba(255, 255, 255, 0.15)');
-                    gradient.addColorStop(0.5, 'rgba(255, 255, 255, 0.25)');
-                    gradient.addColorStop(0.7, 'rgba(255, 255, 255, 0.15)');
-                    gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-                    // Draw smooth curve using cardinal spline
-                    waveCtx.beginPath();
-                    waveCtx.moveTo(0, centerY);
-
-                    // Catmull-Rom spline for ultra-smooth curves
-                    for (var c = 0; c < points.length - 1; c++) {
-                        var p0 = points[c - 1] || points[c];
-                        var p1 = points[c];
-                        var p2 = points[c + 1];
-                        var p3 = points[c + 2] || p2;
-
-                        for (var t = 0; t <= 1; t += 0.1) {
-                            var t2 = t * t;
-                            var t3 = t2 * t;
-                            var px = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-                            var py = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
-                            waveCtx.lineTo(px, py);
-                        }
-                    }
-
-                    // Complete the fill path
-                    waveCtx.lineTo(w, centerY);
-                    waveCtx.lineTo(w, h);
-                    waveCtx.lineTo(0, h);
-                    waveCtx.closePath();
-                    waveCtx.fillStyle = gradient;
-                    waveCtx.fill();
-
-                    // Draw the main line (AM white line)
-                    waveCtx.beginPath();
-                    for (var d = 0; d < points.length - 1; d++) {
-                        var dp0 = points[d - 1] || points[d];
-                        var dp1 = points[d];
-                        var dp2 = points[d + 1];
-                        var dp3 = points[d + 2] || dp2;
-
-                        for (var dt = 0; dt <= 1; dt += 0.1) {
-                            var dt2 = dt * dt;
-                            var dt3 = dt2 * dt;
-                            var dpx = 0.5 * ((2 * dp1.x) + (-dp0.x + dp2.x) * dt + (2 * dp0.x - 5 * dp1.x + 4 * dp2.x - dp3.x) * dt2 + (-dp0.x + 3 * dp1.x - 3 * dp2.x + dp3.x) * dt3);
-                            var dpy = 0.5 * ((2 * dp1.y) + (-dp0.y + dp2.y) * dt + (2 * dp0.y - 5 * dp1.y + 4 * dp2.y - dp3.y) * dt2 + (-dp0.y + 3 * dp1.y - 3 * dp2.y + dp3.y) * dt3);
-                            if (d === 0 && dt === 0) {
-                                waveCtx.moveTo(dpx, dpy);
-                            } else {
-                                waveCtx.lineTo(dpx, dpy);
-                            }
-                        }
-                    }
-
-                    // Glow effect
-                    waveCtx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-                    waveCtx.lineWidth = 6;
-                    waveCtx.lineCap = 'round';
-                    waveCtx.stroke();
-
-                    // Main white line
-                    waveCtx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-                    waveCtx.lineWidth = 2;
-                    waveCtx.stroke();
-                }
-
-                // Connect audio for analysis (called on user interaction)
-                function connectAudio() {
-                    if (isAudioConnected || audioConnectionFailed || !video) return;
-                    try {
-                        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-                        var source = audioCtx.createMediaElementSource(video);
-                        analyser = audioCtx.createAnalyser();
-                        analyser.fftSize = 2048; // Higher for smoother waveform
-                        analyser.smoothingTimeConstant = 0.9;
-                        source.connect(analyser);
-                        analyser.connect(audioCtx.destination);
-                        dataArray = new Uint8Array(analyser.frequencyBinCount);
-                        timeDataArray = new Uint8Array(analyser.fftSize);
-                        isAudioConnected = true;
-                        console.log('Audio analysis connected');
-                    } catch (e) {
-                        console.log('Audio analysis not available (using demo mode):', e.message);
-                        audioConnectionFailed = true;
-                        // Demo mode will be used automatically
-                    }
-                }
-
-                // Animation loop
-                function animate() {
-                    requestAnimationFrame(animate);
-
-                    if (!playerOnScreen || video.paused) {
-                        if (!visualsIdle) { visualsIdle = true; edgePulse.style.boxShadow = 'none'; }
-                        return;
-                    }
-                    visualsIdle = false;
-
-                    // Draw waveform (works in both real and demo mode)
-                    drawWaveform();
-
-                    // Calculate energy for edge pulse and energy bar
-                    var bass = 0;
-                    var energy = 0;
-
-                    if (analyser && dataArray && isAudioConnected && !audioConnectionFailed) {
-                        analyser.getByteFrequencyData(dataArray);
-
-                        // Calculate bass energy (lower frequencies)
-                        var bassCount = Math.floor(dataArray.length * 0.15); // Lower 15% of frequencies
-                        for (var i = 0; i < bassCount; i++) {
-                            bass += dataArray[i];
-                        }
-                        bass = bass / bassCount / 255; // Normalize 0-1
-
-                        // Calculate overall energy
-                        var total = 0;
-                        for (var j = 0; j < dataArray.length; j++) {
-                            total += dataArray[j];
-                        }
-                        energy = total / dataArray.length / 255; // Normalize 0-1
-                    } else {
-                        // Demo mode: generate synthetic energy
-                        bass = 0.3 + Math.sin(demoPhase * 2) * 0.15 + Math.random() * 0.05;
-                        energy = 0.4 + Math.sin(demoPhase * 1.5) * 0.2 + Math.random() * 0.05;
-                    }
-
-                    // Edge pulse based on bass (subtle)
-                    var pulseIntensity = Math.pow(bass, 1.5) * 0.12; // Max ~12% opacity
-                    edgePulse.style.boxShadow = 'inset 0 0 ' + (40 + bass * 40) + 'px rgba(255, 255, 255, ' + pulseIntensity + ')';
-
-                    // Energy bar
-                    energyBar.style.width = (energy * 100) + '%';
-                }
-
-                // Start on user interaction (autoplay policy)
-                function activateAudio() {
-                    connectAudio();
-                    if (audioCtx && audioCtx.state === 'suspended') {
-                        audioCtx.resume().then(function() {
-                            console.log('AudioContext resumed');
-                        }).catch(function(e) {
-                            console.log('Failed to resume AudioContext:', e.message);
-                        });
-                    }
-                    resizeWaveCanvas(); // Ensure canvas is sized
-                }
-
-                // Expose a safe hook for staff-pick switching
-                window.RonautAudio = {
-                    activate: activateAudio,
-                    resetForVOD: function() {
-                        // For VOD playback, use real audio analysis
-                        // MediaElementSource persists across src changes, just resume context
-                        audioConnectionFailed = false;
-                        if (audioCtx && audioCtx.state === 'suspended') {
-                            audioCtx.resume();
-                        }
-                        // Try to connect if not yet connected
-                        if (!isAudioConnected) {
-                            setTimeout(connectAudio, 300);
-                        }
-                    },
-                    // For HLS, we use demo mode (real analysis often fails with MSE)
-                    setDemoMode: function() {
-                        audioConnectionFailed = true;
-                    },
-                    // Legacy alias
-                    resetAndRetry: function() {
-                        this.resetForVOD();
-                    }
-                };
-
-                video.addEventListener('play', activateAudio);
-                video.addEventListener('playing', activateAudio);
-                video.addEventListener('volumechange', function() {
-                    // Try to connect when user unmutes
-                    if (!video.muted && !isAudioConnected && !audioConnectionFailed) {
-                        activateAudio();
-                    }
-                });
-
-                // Click and touch for mobile
-                document.addEventListener('click', activateAudio, { once: true });
-                document.addEventListener('touchstart', activateAudio, { once: true });
-                document.addEventListener('touchend', activateAudio, { once: true });
-
-                animate();
-            })();
         })();
 
         // Featured Residents: each row opens in place, the photo growing beside the bio, links and sets.
