@@ -891,6 +891,46 @@
         .programme-item:not(.now-playing):not(.programme-past):hover .track-hover-info { opacity: 1; }
         .programme-item.peeking .track-time { opacity: 0; }
         .programme-item.peeking .track-hover-info { opacity: 1; }
+        /* The lore: every set is a wave. The one on air is "on the wave", the one after it is tagged */
+        .programme-item .track-label {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .programme-item .next-wave {
+            flex-shrink: 0;
+            font-family: 'Space Mono', 'Courier New', monospace;
+            font-size: 10px;
+            line-height: 1;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            color: #ff6600;
+            border: 1px solid #ff6600;
+            padding: 4px 6px 3px;
+        }
+        .programme-item .wave-cap { display: none; }
+        @media (max-width: 599px) {
+            /* No room beside a long name: both labels sit above the name as a small caption instead */
+            .programme-item .track-time .on-wave { display: none; }
+            .programme-item.now-playing,
+            .programme-item.is-next { padding-top: 22px; }
+            .programme-item .wave-cap { display: block; }
+            .programme-item .wave-cap,
+            .programme-item.is-next .next-wave {
+                position: absolute;
+                left: 16px;
+                top: 7px;
+                border: 0;
+                padding: 0;
+                font-family: 'Space Mono', 'Courier New', monospace;
+                font-size: 9px;
+                font-weight: 400;
+                line-height: 1;
+                letter-spacing: 1.5px;
+                text-transform: uppercase;
+                color: #ff6600;
+            }
+        }
 
         #programme-live-message {
             text-align: center;
@@ -1774,6 +1814,145 @@
         @media (prefers-reduced-motion: reduce) {
             #mini-player .mini-title { white-space: nowrap; text-overflow: ellipsis; }
             #mini-player .mini-title .mini-title-inner { display: inline; animation: none; }
+        }
+
+        /* ─── The signal (Dec 2026, the lore): the radio picks up transmissions from the Ronauts, and
+           the player bar says which kind is on. setMiniSignal() puts it in #mini-player[data-signal]:
+             live     a DJ on air now: the surfer's disc sends out rings, "RECEIVING TRANSMISSION"
+             archive  a recorded set from the rotation: the bar as it always was, plus the set's number
+             flat     no stream: grey, "SEARCHING FOR SIGNAL…", a line of static
+           and nothing at all for what is played on demand (a pick, a set). None of it goes over the video. ─── */
+        #mini-player .mini-signal {
+            display: none;
+            position: relative;
+            z-index: 1;
+            flex-shrink: 0;
+            width: 26px;
+            height: 26px;
+            margin-left: 18px;
+        }
+        #mini-player[data-signal="live"] .mini-signal,
+        #mini-player[data-signal="flat"] .mini-signal { display: block; }
+        /* The same disc as the nav's brand mark */
+        #mini-player .mini-signal-disc {
+            position: relative;
+            z-index: 1;
+            box-sizing: border-box;
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            background: #ffffff;
+            border: 2px solid #0f0f0f;
+            box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+        #mini-player .mini-signal-disc img { width: 20px; height: auto; display: block; }
+        /* Rings: laid out at full size and scaled up to it, so the line starts hair-thin at the disc.
+           The bar cuts them top and bottom, which leaves arcs either side like a broadcast mark. */
+        #mini-player .mini-signal i {
+            display: none;
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            width: 78px;
+            height: 78px;
+            margin: -39px 0 0 -39px;
+            box-sizing: border-box;
+            border: 1.5px solid #ff6600;
+            border-radius: 50%;
+            pointer-events: none;
+        }
+        #mini-player[data-signal="live"] .mini-signal { margin-left: 30px; }
+        #mini-player[data-signal="live"] .mini-info { padding-left: 32px; }
+        #mini-player[data-signal="live"] .mini-signal i { display: block; }
+        /* Holding still (reduced motion): three rings, standing */
+        #mini-player[data-signal="live"] .mini-signal i:nth-of-type(1) { transform: scale(0.5); opacity: 0.85; }
+        #mini-player[data-signal="live"] .mini-signal i:nth-of-type(2) { transform: scale(0.74); opacity: 0.45; }
+        #mini-player[data-signal="live"] .mini-signal i:nth-of-type(3) { transform: scale(1); opacity: 0.2; }
+        html.motion #mini-player[data-signal="live"] .mini-signal i { animation: signal-ring 2.7s cubic-bezier(0.1, 0.4, 0.3, 1) infinite; }
+        html.motion #mini-player[data-signal="live"] .mini-signal i:nth-of-type(2) { animation-delay: -0.9s; }
+        html.motion #mini-player[data-signal="live"] .mini-signal i:nth-of-type(3) { animation-delay: -1.8s; }
+        @keyframes signal-ring {
+            from { transform: scale(0.34); opacity: 0.95; }
+            55% { opacity: 0.55; }
+            to { transform: scale(1); opacity: 0; }
+        }
+        /* The disc carries the pulse while live, so the dot's own sonar ping rests */
+        html.motion #mini-player.is-live[data-signal="live"] .mini-live-dot::after { content: none; }
+
+        /* What kind of signal, in words: takes the title's place (live has no name to show, flat has none) */
+        #mini-player .mini-note {
+            font-size: 13px;
+            font-weight: 500;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            color: #ff6600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+        }
+        #mini-player .mini-note:empty,
+        #mini-player .mini-tx:empty { display: none; }
+        #mini-player[data-signal="live"] .mini-title,
+        #mini-player[data-signal="flat"] .mini-title { display: none; }
+        /* A recorded set: its number in the archive, small and quiet after the title */
+        #mini-player .mini-tx {
+            flex-shrink: 0;
+            font-family: 'Space Mono', 'Courier New', monospace;
+            font-size: 10px;
+            line-height: 1;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            white-space: nowrap;
+            color: var(--text-muted);
+            border: 1px solid var(--border-color);
+            padding: 4px 7px 3px;
+            margin-left: 6px;
+        }
+        [data-theme="dark"] #mini-player .mini-tx { color: #858585; border-color: #383838; }
+        /* Flat: everything goes grey and holds still, and static runs along the rest of the bar */
+        #mini-player[data-signal="flat"] .mini-signal-disc { filter: grayscale(1); opacity: 0.4; }
+        #mini-player[data-signal="flat"] .mini-status,
+        #mini-player[data-signal="flat"] .mini-note { color: #777; }
+        #mini-player[data-signal="flat"] .mini-live-dot { background: #666; animation: none; }
+        #mini-player .mini-static {
+            display: none;
+            position: relative;
+            z-index: 1;
+            flex: 1 1 0;
+            min-width: 0;
+            align-self: stretch;
+            margin-right: 16px;
+            opacity: 0.55;
+            background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='48' viewBox='0 0 240 48'><polyline fill='none' stroke='%23777' stroke-width='1' points='0,24.0 3,23.5 6,23.0 9,24.4 12,22.8 15,24.1 18,32.3 21,21.9 24,23.8 27,22.8 30,22.9 33,23.8 36,24.9 39,22.9 42,23.2 45,24.4 48,25.3 51,24.2 54,23.7 57,17.8 60,21.1 63,23.0 66,22.9 69,23.5 72,24.9 75,23.1 78,24.2 81,24.4 84,23.6 87,24.1 90,22.8 93,22.8 96,16.0 99,28.3 102,23.9 105,25.2 108,23.6 111,23.3 114,23.1 117,24.8 120,22.8 123,23.4 126,24.0 129,23.6 132,23.9 135,17.5 138,26.5 141,23.6 144,25.2 147,23.8 150,25.3 153,22.8 156,24.2 159,24.8 162,24.9 165,23.6 168,23.6 171,24.0 174,30.3 177,19.2 180,23.9 183,24.5 186,22.8 189,24.6 192,24.4 195,25.4 198,24.9 201,23.4 204,23.7 207,24.5 210,22.7 213,31.4 216,20.5 219,23.2 222,23.4 225,24.7 228,23.7 231,25.2 234,24.0 237,23.1 240,24.0'/></svg>") repeat-x 0 50%;
+        }
+        #mini-player[data-signal="flat"] .mini-static { display: block; }
+        html.motion #mini-player[data-signal="flat"] .mini-static { animation: signal-static 1.6s steps(8) infinite; }
+        @keyframes signal-static { to { background-position-x: -240px; } }
+        @media (max-width: 767px) {
+            /* Phone: the bar has two lines. The number joins "NOW PLAYING" on the first, the note takes
+               the second (where the title would be). Once the video thumbnail slides in there is no
+               room left for the disc or the number, so they step aside. */
+            #mini-player .mini-signal { margin-left: 12px; }
+            #mini-player[data-signal="flat"] .mini-info { padding-left: 12px; }
+            /* (rings sized to the 60px bar, so they stay whole circles here) */
+            #mini-player .mini-signal i { width: 60px; height: 60px; margin: -30px 0 0 -30px; }
+            #mini-player[data-signal="live"] .mini-signal { margin-left: 19px; }
+            #mini-player[data-signal="live"] .mini-info { padding-left: 21px; }
+            #mini-player.scrolled .mini-signal,
+            #mini-player.scrolled .mini-tx { display: none; }
+            #mini-player.scrolled[data-signal="live"] .mini-info { padding-left: 12px; }
+            #mini-player .mini-tx { order: 1; font-size: 9px; padding: 0; border: 0; margin-left: 0; letter-spacing: 1.2px; }
+            #mini-player .mini-title { order: 2; }
+            #mini-player .mini-note { order: 2; flex-basis: 100%; font-size: 12px; letter-spacing: 1.2px; line-height: 1.5; }
+            #mini-player .mini-static { display: none !important; }
+        }
+        @media (max-width: 359px) {
+            #mini-player .mini-note { font-size: 11px; letter-spacing: 1px; }
         }
 
         /* Responsive */
@@ -2900,11 +3079,16 @@
             <div id="mini-time-display">
                 <span id="mini-current-time">0:00</span><span class="sep">/</span><span id="mini-duration">0:00</span>
             </div>
+            <!-- The signal: the surfer's disc. It sends out rings while a DJ is live and greys out when the stream is down -->
+            <span class="mini-signal" aria-hidden="true"><span class="mini-signal-disc"><img src="assets/nav-surfer.png" alt="" /></span><i></i><i></i><i></i></span>
             <div class="mini-info">
                 <span class="mini-status">NOW PLAYING</span>
                 <span class="mini-live-dot"></span>
+                <span class="mini-note"></span>
                 <span class="mini-title"><span class="mini-title-inner">Loading...</span></span>
+                <span class="mini-tx"></span>
             </div>
+            <span class="mini-static" aria-hidden="true"></span>
         </div>
     </div>
 
@@ -2957,9 +3141,9 @@
     <!-- PROGRAMME + CHAT STACKED -->
     <div id="programme-chat-row" class="glass">
         <div id="programme-section">
-            <h2 class="section-title" data-tune>PROGRAMME</h2>
+            <h2 class="section-title" data-tune>INCOMING SETS</h2>
             <div id="programme-date"></div>
-            <div id="programme-live-message">Currently streaming live. Programme resumes after the live session.</div>
+            <div id="programme-live-message">Receiving a live transmission. The incoming sets resume after it.</div>
             <div id="programme-list"></div>
         </div>
         <div id="chat-column">
@@ -3404,6 +3588,22 @@
         return plain || String(name || '');
     }
 
+    // The signal (Dec 2026, the lore): the radio picks up transmissions from the Ronauts. The player bar
+    // says which kind is on: 'live' = a DJ on air now, 'archive' = a recorded set from the rotation
+    // (number = its place in the archive, or null), 'flat' = no stream. '' for anything played on
+    // demand (a pick, a set), which stays plain. The looks are under #mini-player[data-signal].
+    function setMiniSignal(state, number) {
+        var bar = document.getElementById('mini-player');
+        if (!bar) return;
+        var note = bar.querySelector('.mini-note'), tx = bar.querySelector('.mini-tx');
+        var noteText = state === 'live' ? 'Receiving transmission' : state === 'flat' ? 'Searching for signal…' : '';
+        var txText = state === 'archive' && typeof number === 'number' ? 'Transmission ' + ('00' + number).slice(-3) : '';
+        if (state) bar.setAttribute('data-signal', state); else bar.removeAttribute('data-signal');
+        // (written only when they change: the bar is watched for changes, for the tab title and lock screen)
+        if (note && note.textContent !== noteText) note.textContent = noteText;
+        if (tx && tx.textContent !== txText) tx.textContent = txText;
+    }
+
     function setThumbUrl(pick) {
         if (!pick || !pick.thumbnail) return null;
         var parts = pick.thumbnail.split('/');
@@ -3731,6 +3931,7 @@
         var miniTitle = document.querySelector('#mini-player .mini-title-inner');
         if (miniStatus) miniStatus.textContent = 'PLAYING';
         if (miniTitle) { miniTitle.textContent = title; if (window.updateMiniTitleMarquee) window.updateMiniTitleMarquee(); }
+        setMiniSignal(''); // on demand: the bar stays plain
 
         // Preload mini video for faster mini player
         var miniVideo = document.getElementById('mini-video');
@@ -3983,7 +4184,7 @@
             function syncNowPlaying() {
                 var status = statusEl.textContent.trim().toUpperCase();
                 var title = titleEl.textContent.trim();
-                if (!title || title === 'Loading...' || status === 'OFFLINE') {
+                if (!title || title === 'Loading...' || status === 'OFFLINE' || status === 'FLAT') {
                     document.title = 'Ronaut Radio';
                     return;
                 }
@@ -4077,6 +4278,7 @@
                         RonautMedia.artwork(null);
                         if (miniStatus) miniStatus.textContent = 'LIVE';
                         if (miniTitle) { miniTitle.textContent = 'Live Broadcast'; updateMiniTitleMarquee(); }
+                        setMiniSignal('live');
                         updateMediaSession('Live Broadcast', 'Ronaut Radio');
                         // No position bar for OBS live
                         if (seekBarEl) { seekBarEl.classList.remove('visible'); seekBarEl.classList.remove('live'); }
@@ -4094,13 +4296,16 @@
                             RonautMedia.artwork(setThumbUrl(airing));
                             if (miniStatus) miniStatus.textContent = 'NOW PLAYING';
                             if (miniTitle) { miniTitle.textContent = airingName; updateMiniTitleMarquee(); }
+                            setMiniSignal('archive', setNumberOf(data.file));
                             updateMediaSession(airingName, 'Ronaut Radio');
                         } else {
                             RonautMedia.artwork(null);
                             ticker.textContent = 'Stream offline';
                             ticker.style.display = 'block';
-                            if (miniStatus) miniStatus.textContent = 'OFFLINE';
+                            // No waves: the bar reads FLAT · SEARCHING FOR SIGNAL… (the title stays for the lock screen)
+                            if (miniStatus) miniStatus.textContent = 'FLAT';
                             if (miniTitle) { miniTitle.textContent = 'Stream offline'; updateMiniTitleMarquee(); }
+                            setMiniSignal('flat');
                             updateMediaSession('Stream Offline', 'Ronaut Radio');
                         }
                         // Show current track (artist/title within the set)
@@ -4191,7 +4396,8 @@
                             html += '<div class="progress-line" style="left:' + progressPct.toFixed(1) + '%"></div>';
                         }
                         html += '<span class="track-name"><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' + escapeHtml(setDisplayName(data.current.display_name)) + '</span>';
-                        html += '<span class="track-time">NOW</span>';
+                        html += '<span class="track-time"><span class="on-wave">ON THE WAVE </span>NOW</span>';
+                        html += '<span class="wave-cap">On the wave</span>'; // phones only: there the time just says NOW
                         html += '</div>';
                     }
                     // Upcoming tracks
@@ -4204,8 +4410,10 @@
                             var gArr = trackSet && trackSet.genres;
                             var hoverText = countdown;
                             if (gArr && gArr.length > 0) hoverText += ' · ' + gArr.slice(0, 2).join(' · ');
-                            html += '<div class="programme-item">';
-                            html += '<span class="track-name">' + escapeHtml(setDisplayName(track.display_name)) + '</span>';
+                            // The next one up is the next wave
+                            var trackName = escapeHtml(setDisplayName(track.display_name));
+                            html += '<div class="programme-item' + (i === 0 ? ' is-next' : '') + '">';
+                            html += '<span class="track-name">' + (i === 0 ? '<span class="track-label">' + trackName + '</span><span class="next-wave">Next wave</span>' : trackName) + '</span>';
                             html += '<span class="track-time">' + timeStr + '</span>';
                             html += '<span class="track-hover-info">' + escapeHtml(hoverText) + '</span>';
                             html += '</div>';
@@ -4765,6 +4973,7 @@
                     var fill = document.getElementById('mini-seek-fill');
                     if (info) {
                         window._miniInSetsMode = true;
+                        setMiniSignal(''); // on demand: the bar stays plain
                         if (statusEl) statusEl.textContent = info.status || 'NOW PLAYING';
                         if (titleEl) { titleEl.textContent = info.title || ''; updateMiniTitleMarquee(); }
                         if (dotEl) dotEl.style.display = 'none';
@@ -5883,7 +6092,7 @@
     <script>
     (function() {
         // Kept cheap on purpose:
-        // - Stars, the ringed planet and the far dwarf are painted once into #sky-canvas (again only
+        // - Stars, the planet Ronaut and the far dwarf are painted once into #sky-canvas (again only
         //   on a resize or a theme switch), so they cost nothing per frame.
         // - The sun/moon has its own canvases. Scrolling moves, scales and spins them with CSS
         //   transforms (compositor work, no repaint); they're repainted only when the size has
@@ -5997,65 +6206,207 @@
             }
         }
 
-        // The ringed planet, in the same Berg Audio line as the sun: a pale body in fine ink, no
-        // colour, no glow. Grooves across the ring like a record's, bands, a hatched shadow side.
+        // Ronaut, the lost ocean planet of the lore (Dec 2026; a ringed planet sat here before): no
+        // land, swell right across it, giant waves breaking off its edge into space, and a piece
+        // torn out of the upper right that is still drifting away. Same Berg Audio line as the sun
+        // and moon: a pale body in fine ink, no colour, no glow. The detail thins out as it gets
+        // smaller, so a phone gets a clean outline instead of mush.
         function paintPlanet(c, p, dark) {
             var r = p.r;
-            var ink = dark ? 'rgba(255, 255, 255, 0.92)' : '#111111';
-            var fine = 'rgba(17, 17, 17, ' + (dark ? 0.4 : 0.45) + ')';
+            // Drawn solid on a layer of its own and laid down once at p.alpha: see-through, the waves,
+            // the body and the pieces would show through each other wherever they overlap
+            var scale = 2;
+            try { scale = c.getTransform().a || 2; } catch (e) {}
+            var half = Math.ceil(r * 2.9);
+            var layer = document.createElement('canvas');
+            layer.width = layer.height = Math.ceil(half * 2 * scale);
+            var g = layer.getContext('2d');
+            g.setTransform(scale, 0, 0, scale, half * scale, half * scale);
+            paintRonaut(g, r, dark);
             c.save();
             c.globalAlpha = p.alpha;
-            c.translate(p.x, p.y);
-            c.rotate(-0.4);
-            // The ring in two halves: the back half behind the planet, the front half over it
-            function ring(from, to) {
+            // (on whole device pixels, so the fine lines stay sharp)
+            c.drawImage(layer, Math.round((p.x - half) * scale) / scale, Math.round((p.y - half) * scale) / scale, half * 2, half * 2);
+            c.restore();
+        }
+        function paintRonaut(c, r, dark) {
+            var ink = dark ? 'rgba(255, 255, 255, 0.92)' : '#111111';
+            var fine = 'rgba(17, 17, 17, ' + (dark ? 0.42 : 0.5) + ')';
+            var body = dark ? '#c4c4c4' : '#ffffff';
+            var rand = rng(0x524E54); // its own seed: the same planet on every visit and repaint
+            var roomy = r >= 30;      // room for crests on the swell and lines up the waves
+            c.rotate(-0.12);
+            c.lineJoin = 'round';
+            c.lineCap = 'round';
+
+            // The wound: a circle biting into the upper right. Where it meets the limb, seen from the
+            // planet's centre (limb*) and from the bite's own centre (bite*)
+            var bx = 0.95 * r, by = -0.8 * r, br = 0.78 * r;
+            var bd = Math.sqrt(bx * bx + by * by);
+            var limbMid = Math.atan2(by, bx), limbHalf = Math.acos((bd * bd + r * r - br * br) / (2 * bd * r));
+            var biteMid = Math.atan2(-by, -bx), biteHalf = Math.acos((bd * bd + br * br - r * r) / (2 * bd * br));
+            // The break itself is a jagged line along that circle, from limb to limb (an even count,
+            // so the tooth next to each end points into the planet, not out past the limb)
+            var teeth = roomy ? 10 : 6, wound = [];
+            for (var k = 0; k <= teeth; k++) {
+                var wa = biteMid + biteHalf - 2 * biteHalf * k / teeth;
+                var wr = br * (k === 0 || k === teeth ? 1 : 1 + (k % 2 ? 1 : -1) * (0.03 + rand() * 0.06));
+                wound.push([bx + Math.cos(wa) * wr, by + Math.sin(wa) * wr, wa]);
+            }
+            function bodyPath() {
                 c.beginPath();
-                c.ellipse(0, 0, r * 2.1, r * 0.6, 0, from, to);
-                c.ellipse(0, 0, r * 1.42, r * 0.36, 0, to, from, true);
+                c.arc(0, 0, r, limbMid + limbHalf, limbMid - limbHalf + TWO_PI);
+                for (var i = 1; i < teeth; i++) c.lineTo(wound[i][0], wound[i][1]);
                 c.closePath();
-                c.fillStyle = dark ? '#9d9d9d' : '#ffffff';
-                c.fill();
-                c.strokeStyle = fine;
-                c.lineWidth = 0.7;
-                for (var k = 1; k <= 3; k++) {
-                    c.beginPath();
-                    c.ellipse(0, 0, r * (1.42 + 0.17 * k), r * (0.36 + 0.06 * k), 0, from, to);
-                    c.stroke();
+            }
+
+            // Giant waves stand on the limb, so they are drawn in limb coordinates and their foot
+            // follows the curve: s runs along the limb (1 = `reach` radians, clockwise from `at`,
+            // which is measured from the top), v points out to space (1 = `height` radii).
+            function limbPoint(wv, s, v) {
+                var a = wv[0] + wv[1] * s * wv[2], d = r * (1 + v * wv[3]);
+                return [Math.sin(a) * d, -Math.cos(a) * d];
+            }
+            // pts: cubic Béziers in (s, v), flattened here so they can bend round the limb
+            function limbCurve(wv, pts) {
+                var q = limbPoint(wv, pts[0][0], pts[0][1]);
+                c.beginPath();
+                c.moveTo(q[0], q[1]);
+                for (var i = 1; i + 2 < pts.length; i += 3) {
+                    var p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2];
+                    for (var j = 1; j <= 8; j++) {
+                        var t = j / 8, u = 1 - t;
+                        q = limbPoint(wv,
+                            u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+                            u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]);
+                        c.lineTo(q[0], q[1]);
+                    }
                 }
+            }
+            var WAVE = [[-1, -0.1], [-0.45, 0], [-0.05, 0.55], [0.3, 0.98],   // up the long back to the crest
+                        [0.5, 1.2], [0.9, 1.05], [1, 0.58],                     // over the top to the tip of the lip
+                        [0.82, 0.86], [0.6, 0.84], [0.5, 0.62],                 // back under the lip
+                        [0.4, 0.36], [0.5, 0.1], [0.8, -0.1]];                  // down the hollow face to the sea
+            // [at, which way it breaks, reach, height]. A run of them down the lit side, clear of the
+            // wound, all breaking the same way round like one swell circling the planet. Listed from
+            // the top down so each lip is painted over the back of the wave it breaks towards
+            var waves = roomy
+                ? [[-0.36, 1, 0.25, 0.26], [-0.98, 1, 0.38, 0.44], [-1.62, 1, 0.32, 0.34], [-2.2, 1, 0.3, 0.28], [-2.74, 1, 0.27, 0.22]]
+                : [[-0.44, 1, 0.3, 0.3], [-1.2, 1, 0.44, 0.48], [-2.1, 1, 0.38, 0.36]];
+            // Outside the limb only, so no wave shows in the gap the missing piece left
+            c.save();
+            c.beginPath();
+            c.rect(-r * 3, -r * 3, r * 6, r * 6);
+            c.arc(0, 0, r, 0, TWO_PI, true);
+            c.clip();
+            waves.forEach(function(wv) {
+                limbCurve(wv, WAVE);
+                c.fillStyle = body;
+                c.fill();
                 c.strokeStyle = ink;
                 c.lineWidth = 1.3;
-                c.beginPath();
-                c.ellipse(0, 0, r * 2.1, r * 0.6, 0, from, to);
                 c.stroke();
-                c.lineWidth = 1;
-                c.beginPath();
-                c.ellipse(0, 0, r * 1.42, r * 0.36, 0, from, to);
-                c.stroke();
-            }
-            ring(Math.PI, TWO_PI);
-            c.beginPath();
-            c.arc(0, 0, r, 0, TWO_PI);
-            c.fillStyle = dark ? '#c4c4c4' : '#ffffff';
+                if (roomy) {
+                    // Water drawn up the back of the wave
+                    c.strokeStyle = fine;
+                    c.lineWidth = 0.7;
+                    [0.3, 0.62].forEach(function(f) {
+                        limbCurve(wv, [[-1 + f * 0.9, 0], [-0.2 + f * 0.4, 0.1], [0.1 + f * 0.25, 0.45], [0.36 + f * 0.14, 0.92 - f * 0.2]]);
+                        c.stroke();
+                    });
+                }
+                // Spray off the lip
+                c.fillStyle = ink;
+                for (var s = roomy ? 8 : 4; s > 0; s--) {
+                    var sp = limbPoint(wv, 0.8 + rand() * 0.6, 0.45 + rand() * 0.85);
+                    c.beginPath();
+                    c.arc(sp[0], sp[1], 0.45 + rand() * 0.65, 0, TWO_PI);
+                    c.fill();
+                }
+            });
+            c.restore();
+
+            bodyPath();
+            c.fillStyle = body;
             c.fill();
             c.save();
             c.clip();
-            // Bands: fine lines following the curve
+            // The swell: lines of water bowed over the globe, the bigger ones carrying a crest or two
+            var lines = r >= 36 ? 7 : r >= 22 ? 5 : 4;
             c.strokeStyle = fine;
             c.lineWidth = 0.8;
-            for (var b = -2; b <= 2; b++) {
+            for (var b = 1; b <= lines; b++) {
+                var y0 = -r + 2 * r * b / (lines + 1) - r * 0.08, phase = b * 1.7;
+                var swellY = function(x) {
+                    var t = x / r;
+                    return y0 + r * 0.15 * (1 - t * t) + Math.sin(t * 9 + phase) * r * 0.035;
+                };
                 c.beginPath();
-                c.ellipse(0, b * r * 0.3 - r * 0.1, r * 1.3, r * 0.28, 0, 0.15, Math.PI - 0.15);
+                c.moveTo(-r, swellY(-r));
+                for (var x = -r + 2; x <= r; x += 2) c.lineTo(x, swellY(x));
+                c.stroke();
+                if (!roomy) continue;
+                for (var n = b % 2 ? 2 : 1; n > 0; n--) {
+                    var cx = (rand() * 1.4 - 0.7) * r, cy = swellY(cx), cs = r * (0.05 + rand() * 0.035);
+                    c.beginPath();
+                    c.moveTo(cx - cs * 1.6, cy);
+                    c.quadraticCurveTo(cx - cs * 0.2, cy - cs * 1.5, cx + cs * 0.9, cy - cs * 0.7);
+                    c.quadraticCurveTo(cx + cs * 0.5, cy - cs * 0.2, cx + cs * 0.2, cy - cs * 0.6);
+                    c.stroke();
+                }
+            }
+            // Cracks running in from the break
+            c.strokeStyle = 'rgba(17, 17, 17, ' + (dark ? 0.6 : 0.75) + ')';
+            c.lineWidth = 0.9;
+            for (var w = 1; w < teeth; w += 2) {
+                var kx = wound[w][0], ky = wound[w][1], ka = wound[w][2];
+                var len = r * (0.1 + rand() * 0.2) / 3;
+                c.beginPath();
+                c.moveTo(kx, ky);
+                for (var seg = 0; seg < 3; seg++) {
+                    var turn = ka + (rand() - 0.5) * 1.2;
+                    kx += Math.cos(turn) * len;
+                    ky += Math.sin(turn) * len;
+                    c.lineTo(kx, ky);
+                }
                 c.stroke();
             }
             terminator(c, 0, 0, r, 1.1, dark, dark ? 'rgba(17, 17, 17, 0.55)' : 'rgba(0, 0, 0, 0.04)');
             c.restore();
-            c.beginPath();
-            c.arc(0, 0, r, 0, TWO_PI);
+            bodyPath();
             c.strokeStyle = ink;
             c.lineWidth = 1.5;
             c.stroke();
-            ring(0, Math.PI);
-            c.restore();
+
+            // What broke off, still drifting up and away: the nearest pieces are the biggest
+            var bits = roomy ? 12 : 7;
+            for (var f = 0; f < bits; f++) {
+                var far = 0.72 + 1.5 * Math.pow((f + rand()) / bits, 1.3);
+                var fa = limbMid + (rand() - 0.5) * 0.85;
+                var size = r * (0.2 - far * 0.065) * (0.6 + rand() * 0.6);
+                var spin = rand() * TWO_PI, sides = 4 + Math.floor(rand() * 3);
+                c.globalAlpha = Math.max(0.3, Math.min(1, 1.25 - far * 0.42));
+                c.beginPath();
+                for (var v = 0; v < sides; v++) {
+                    var va = spin + v / sides * TWO_PI, vr = size * (0.5 + rand() * 0.5);
+                    var vx = Math.cos(fa) * far * r + Math.cos(va) * vr, vy = Math.sin(fa) * far * r + Math.sin(va) * vr;
+                    if (v) c.lineTo(vx, vy); else c.moveTo(vx, vy);
+                }
+                c.closePath();
+                c.fillStyle = body;
+                c.fill();
+                c.strokeStyle = ink;
+                c.lineWidth = size > 3 ? 1.1 : 0.8;
+                c.stroke();
+            }
+            c.fillStyle = ink;
+            for (var g = roomy ? 30 : 14; g > 0; g--) {
+                var gd = r * (0.6 + rand() * 1.9), ga = limbMid + (rand() - 0.5) * 1.1;
+                c.globalAlpha = 0.25 + rand() * 0.5;
+                c.beginPath();
+                c.arc(Math.cos(ga) * gd, Math.sin(ga) * gd, 0.4 + rand() * 0.7, 0, TWO_PI);
+                c.fill();
+            }
         }
 
         // A far-off little world, for depth
@@ -6417,19 +6768,21 @@
             });
         }
 
-        // The still sky: stars, the ringed planet, the far dwarf
+        // The still sky: stars, the planet Ronaut, the far dwarf. Ronaut has no ring to fill the
+        // margin, so its body is drawn bigger than the ringed planet's was; its waves reach ~1.5r
+        // to the left and its pieces drift ~2.5r up and to the right
         function skyLayout(w, h) {
             var margin = (w - 940) / 2;
             if (margin >= 170) {
-                var pr = Math.max(20, Math.min(40, margin * 0.12));
+                var pr = Math.max(30, Math.min(64, margin * 0.2));
                 return {
                     planet: { x: margin * 0.45, y: h * 0.72, r: pr, alpha: 0.72 },
-                    dwarf: { x: margin * 0.62, y: h * 0.3, r: Math.max(5, pr * 0.28) }
+                    dwarf: { x: margin * 0.62, y: h * 0.3, r: Math.max(5, pr * 0.17) }
                 };
             }
-            var pr2 = Math.max(13, Math.min(20, w * 0.045));
+            var pr2 = Math.max(16, Math.min(26, w * 0.06));
             return {
-                planet: { x: pr2 * 1.2, y: h * 0.74, r: pr2, alpha: 0.5 },
+                planet: { x: pr2 * 1.7, y: h * 0.74, r: pr2, alpha: 0.5 },
                 dwarf: { x: w * 0.2, y: h * 0.13, r: 4 }
             };
         }
@@ -6454,7 +6807,7 @@
             bodies.planet.alpha *= dark ? 1 : 1.25;
             paintDwarf(ctx, bodies.dwarf, dark);
             paintPlanet(ctx, bodies.planet, dark);
-            // A star can't twinkle in front of the planet (and its ring)
+            // A star can't twinkle in front of the planet (or among the pieces drifting off it)
             for (var i = 0; i < twinkles.length; i++) {
                 var tw = twinkles[i];
                 tw.hidden = behind(tw.x * w, tw.y * h, bodies.planet, 2.3);
