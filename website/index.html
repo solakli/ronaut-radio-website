@@ -2528,7 +2528,8 @@
             transition: opacity 1.2s ease;
         }
         #sky-canvas.ready { opacity: 1; }
-        /* The sun/moon and the small moon: moved by transforms as you scroll */
+        /* The sun (light theme) or the planet Ronaut (dark theme), and the sun's small moon: moved by
+           transforms as you scroll */
         .sky-layer {
             position: fixed;
             top: 0;
@@ -2543,10 +2544,6 @@
         .sky-layer.ready { opacity: var(--sky-alpha, 1); }
         #sky-hero { transform-origin: 0 0; }
         .sky-part { position: absolute; }
-        #sky-shade { will-change: transform; }
-        /* The moon's round window: its shadow slides across inside it (the phase) */
-        #sky-disc { border-radius: 50%; overflow: hidden; }
-        #sky-shade { position: absolute; }
         /* The share band (one button) and Upcoming Shows (a heading, two buttons, a narrow list) don't
            need the panel the text-heavy sections have. The share band is full width, so its
            panel cut a stripe through the sun/moon in the margin */
@@ -6107,21 +6104,25 @@
     });
     </script>
 
-    <!-- Sky (Sep 2026): stars, planets, and a sun (light theme) or moon (dark theme) that comes
-         closer as you scroll. All of it sits behind the meteors and surfers. -->
+    <!-- Sky (Sep 2026): stars, planets, and a sun (light theme) or the planet Ronaut (dark theme,
+         Dec 2026: it was the moon) that comes closer as you scroll. All of it sits behind the
+         meteors and surfers. -->
     <script>
     (function() {
         // Kept cheap on purpose:
-        // - Stars, the planet Ronaut and the far dwarf are painted once into #sky-canvas (again only
-        //   on a resize or a theme switch), so they cost nothing per frame.
-        // - The sun/moon has its own canvases. Scrolling moves, scales and spins them with CSS
-        //   transforms (compositor work, no repaint); they're repainted only when the size has
-        //   drifted ~12% from the last paint (so the scaled bitmap stays sharp) or the moon's phase
-        //   has moved on: a few dozen small repaints over a whole page.
+        // - Stars, the far dwarf and a small body (light theme: the planet Ronaut, dark theme: the
+        //   moon) are painted once into #sky-canvas (again only on a resize or a theme switch), so
+        //   they cost nothing per frame.
+        // - The big body that comes closer (light theme: the sun, dark theme: Ronaut) has its own
+        //   canvases. Scrolling moves and scales them with CSS transforms (compositor work, no
+        //   repaint). The sun is repainted only when the size has drifted ~12% from the last paint
+        //   (so the scaled bitmap stays sharp). Ronaut's waves rise with the scroll and travel
+        //   round it, so it is also repainted as they move: at most ~11 times a second while
+        //   scrolling, ~8 a second at rest (wide screens only; see DRIFT_MS).
         // - Per frame: a handful of twinkling stars and the odd shooting star, drawn by the meteor
         //   loop through RonautSky.drawMotion().
-        // Reduced motion: the still sky and the sun/moon stay put; nothing twinkles, shoots or
-        // follows the scroll.
+        // Reduced motion: the still sky and the big body stay put; nothing twinkles, shoots, rolls
+        // or follows the scroll.
         var canvas = document.getElementById('sky-canvas');
         if (!canvas) return;
         var ctx = canvas.getContext('2d');
@@ -6232,17 +6233,21 @@
         // and moon: a pale body in fine ink, no colour, no glow. The detail thins out as it gets
         // smaller, so a phone gets a clean outline instead of mush.
         function paintPlanet(c, p, dark) {
+            paintSolid(c, p, 2.9, function(g) { paintRonaut(g, p.r, dark); });
+        }
+        // A small body of the still sky, drawn by draw(g) around 0,0 and reaching `reach` radii
+        function paintSolid(c, p, reach, draw) {
             var r = p.r;
             // Drawn solid on a layer of its own and laid down once at p.alpha: see-through, the waves,
             // the body and the pieces would show through each other wherever they overlap
             var scale = 2;
             try { scale = c.getTransform().a || 2; } catch (e) {}
-            var half = Math.ceil(r * 2.9);
+            var half = Math.ceil(r * reach);
             var layer = document.createElement('canvas');
             layer.width = layer.height = Math.ceil(half * 2 * scale);
             var g = layer.getContext('2d');
             g.setTransform(scale, 0, 0, scale, half * scale, half * scale);
-            paintRonaut(g, r, dark);
+            draw(g);
             c.save();
             c.globalAlpha = p.alpha;
             // (on whole device pixels, so the fine lines stay sharp)
@@ -6429,6 +6434,218 @@
             }
         }
 
+        // ---- Ronaut as the big body (dark theme): the same planet, moving ----
+        // The waves on its lit side rise as it comes closer (grow, 0..1) and travel round it like
+        // one swell (roll, laps); time (seconds) drives the small movements: the swell lines, the
+        // spray, the pieces turning. e: how close it is (0..1), which opens the lit side a little.
+        // WAVE is the breaking wave above; SWELL the low hump it grows out of, point for point.
+        var HERO_WAVE = [[-1, -0.1], [-0.45, 0], [-0.05, 0.55], [0.3, 0.98], [0.5, 1.2], [0.9, 1.05], [1, 0.58],
+                         [0.82, 0.86], [0.6, 0.84], [0.5, 0.62], [0.4, 0.36], [0.5, 0.1], [0.8, -0.1]];
+        var HERO_SWELL = [[-1, -0.1], [-0.5, 0], [-0.15, 0.3], [0.15, 0.46], [0.3, 0.54], [0.5, 0.5], [0.62, 0.38],
+                          [0.66, 0.34], [0.68, 0.31], [0.7, 0.27], [0.76, 0.16], [0.86, 0.02], [1, -0.1]];
+        var RONAUT_REACH = 1.9; // how far its waves, spray and pieces reach, in radii
+        function hash2(a, b) { var x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); }
+        function frac(x) { return x - Math.floor(x); }
+        function smooth(a, b, x) { var t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+        function paintRonautHero(c, r, grow, roll, time, e) {
+            var ink = 'rgba(255, 255, 255, 0.92)', fine = 'rgba(17, 17, 17, 0.42)', body = '#c4c4c4';
+            var lw = 1 + r / 190;           // heavier ink as it gets closer
+            var steps = r > 120 ? 16 : 8;
+            var rand = rng(0x524E54);       // the same wound as the small Ronaut's
+            c.save();
+            c.rotate(-0.12);
+            c.lineJoin = 'round';
+            c.lineCap = 'round';
+
+            var bx = 0.95 * r, by = -0.8 * r, br = 0.78 * r;
+            var bd = Math.sqrt(bx * bx + by * by);
+            var limbMid = Math.atan2(by, bx), limbHalf = Math.acos((bd * bd + r * r - br * br) / (2 * bd * r));
+            var biteMid = Math.atan2(-by, -bx), biteHalf = Math.acos((bd * bd + br * br - r * r) / (2 * bd * br));
+            var teeth = 10, wound = [];
+            for (var k = 0; k <= teeth; k++) {
+                var wa = biteMid + biteHalf - 2 * biteHalf * k / teeth;
+                var wr = br * (k === 0 || k === teeth ? 1 : 1 + (k % 2 ? 1 : -1) * (0.03 + rand() * 0.06));
+                wound.push([bx + Math.cos(wa) * wr, by + Math.sin(wa) * wr, wa]);
+            }
+            function bodyPath() {
+                c.beginPath();
+                c.arc(0, 0, r, limbMid + limbHalf, limbMid - limbHalf + TWO_PI);
+                for (var i = 1; i < teeth; i++) c.lineTo(wound[i][0], wound[i][1]);
+                c.closePath();
+            }
+            function limbPoint(wv, s, v) {
+                var a = wv[0] + wv[1] * s * wv[2], d = r * (1 + v * wv[3]);
+                return [Math.sin(a) * d, -Math.cos(a) * d];
+            }
+            function limbCurve(wv, pts) {
+                var q = limbPoint(wv, pts[0][0], pts[0][1]);
+                c.beginPath();
+                c.moveTo(q[0], q[1]);
+                for (var i = 1; i + 2 < pts.length; i += 3) {
+                    var p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2];
+                    for (var j = 1; j <= steps; j++) {
+                        var t = j / steps, u = 1 - t;
+                        q = limbPoint(wv,
+                            u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+                            u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]);
+                        c.lineTo(q[0], q[1]);
+                    }
+                }
+            }
+            // k = 0: the low swell, 1: the breaking wave
+            function profile(k) {
+                var out = [];
+                for (var i = 0; i < HERO_WAVE.length; i++) {
+                    out.push([HERO_SWELL[i][0] + (HERO_WAVE[i][0] - HERO_SWELL[i][0]) * k, HERO_SWELL[i][1] + (HERO_WAVE[i][1] - HERO_SWELL[i][1]) * k]);
+                }
+                return out;
+            }
+
+            // One swell circling the planet: each wave is born low at the bottom of the lit side,
+            // travels up it, and sinks again before it reaches the wound
+            var N = 5, A0 = -2.95, A1 = -0.2, list = [];
+            for (var i = 0; i < N; i++) {
+                var u = frac(i / N + roll);
+                var env = Math.pow(Math.sin(Math.PI * u), 0.75);
+                var size = 0.72 + 0.43 * hash2(i, 3.3);
+                var amp = (0.15 + 0.36 * grow) * size * env * (1 + 0.05 * Math.sin(time * 0.8 + i * 2.1));
+                var reach = (0.24 + 0.1 * grow) * (0.85 + 0.3 * size);
+                var curl = smooth(0.12, 0.7, grow * env * (0.6 + 0.5 * size));
+                if (amp * r > 1.2) list.push({ wv: [A0 + (A1 - A0) * u, 1, reach, amp], curl: curl, i: i });
+            }
+            // (from the top down, so each lip is painted over the back of the wave it breaks towards)
+            list.sort(function(a, b) { return b.wv[0] - a.wv[0]; });
+            c.save();
+            c.beginPath();
+            c.rect(-r * 3, -r * 3, r * 6, r * 6);
+            c.arc(0, 0, r, 0, TWO_PI, true);
+            c.clip();
+            list.forEach(function(w) {
+                var wv = w.wv;
+                limbCurve(wv, profile(w.curl));
+                c.fillStyle = body;
+                c.fill();
+                c.strokeStyle = ink;
+                c.lineWidth = 1.3 * lw;
+                c.stroke();
+                if (wv[3] * r > 12) {
+                    // Water drawn up the back of the wave
+                    var top = 0.5 + 0.5 * w.curl;
+                    c.strokeStyle = fine;
+                    c.lineWidth = 0.7 * lw;
+                    [0.3, 0.62].forEach(function(f) {
+                        limbCurve(wv, [[-1 + f * 0.9, 0], [-0.2 + f * 0.4, 0.1 * top], [0.1 + f * 0.25, 0.45 * top], [0.36 + f * 0.14, (0.92 - f * 0.2) * top]]);
+                        c.stroke();
+                    });
+                }
+                if (w.curl > 0.4) {
+                    // Spray off the lip, thrown back as the wave moves on
+                    c.fillStyle = ink;
+                    for (var s = 0; s < 9; s++) {
+                        var life = frac(time * 0.45 + s / 9 + w.i * 0.37);
+                        var sp = limbPoint(wv, 0.85 + hash2(w.i, s) * 0.35 + life * 0.3, 0.55 + hash2(s, w.i + 9) * 0.6 + life * 0.25);
+                        c.globalAlpha = (1 - life) * (w.curl - 0.4) / 0.6;
+                        c.beginPath();
+                        c.arc(sp[0], sp[1], (0.5 + hash2(s, 5) * 0.7) * lw, 0, TWO_PI);
+                        c.fill();
+                    }
+                    c.globalAlpha = 1;
+                }
+            });
+            c.restore();
+
+            bodyPath();
+            c.fillStyle = body;
+            c.fill();
+            c.save();
+            c.clip();
+            // The swell on the globe: the lines run slowly sideways
+            var lines = r >= 150 ? 11 : r >= 80 ? 9 : 7;
+            var crestRand = rng(0xC0FFEE);
+            c.strokeStyle = fine;
+            c.lineWidth = 0.8 * lw;
+            for (var b = 1; b <= lines; b++) {
+                var y0 = -r + 2 * r * b / (lines + 1) - r * 0.08, phase = b * 1.7 + time * 0.45;
+                var swellAmp = r * (0.03 + 0.02 * grow);
+                var swellY = function(x) {
+                    var t = x / r;
+                    return y0 + r * 0.15 * (1 - t * t) + Math.sin(t * 9 + phase) * swellAmp;
+                };
+                var stepX = Math.max(2, r / 40);
+                c.beginPath();
+                c.moveTo(-r, swellY(-r));
+                for (var x = -r + stepX; x <= r; x += stepX) c.lineTo(x, swellY(x));
+                c.stroke();
+                for (var n = (b % 2 ? 2 : 1) + (r >= 150 ? 1 : 0); n > 0; n--) {
+                    var cx = (crestRand() * 1.4 - 0.7) * r, cy = swellY(cx), cs = r * (0.05 + crestRand() * 0.035);
+                    c.beginPath();
+                    c.moveTo(cx - cs * 1.6, cy);
+                    c.quadraticCurveTo(cx - cs * 0.2, cy - cs * 1.5, cx + cs * 0.9, cy - cs * 0.7);
+                    c.quadraticCurveTo(cx + cs * 0.5, cy - cs * 0.2, cx + cs * 0.2, cy - cs * 0.6);
+                    c.stroke();
+                }
+            }
+            // Cracks running in from the break
+            var crackRand = rng(0xBADA55);
+            c.strokeStyle = 'rgba(17, 17, 17, 0.6)';
+            c.lineWidth = 0.9 * lw;
+            for (var w = 1; w < teeth; w += 2) {
+                var kx = wound[w][0], ky = wound[w][1], ka = wound[w][2];
+                var len = r * (0.1 + crackRand() * 0.2) / 3;
+                c.beginPath();
+                c.moveTo(kx, ky);
+                for (var seg = 0; seg < 3; seg++) {
+                    var turn = ka + (crackRand() - 0.5) * 1.2;
+                    kx += Math.cos(turn) * len;
+                    ky += Math.sin(turn) * len;
+                    c.lineTo(kx, ky);
+                }
+                c.stroke();
+            }
+            terminator(c, 0, 0, r, 1.0 + 0.4 * e, true, 'rgba(17, 17, 17, 0.55)');
+            c.restore();
+            bodyPath();
+            c.strokeStyle = ink;
+            c.lineWidth = 1.5 * lw;
+            c.stroke();
+
+            // What broke off: still drifting, each piece turning slowly. Kept closer in than on the
+            // small Ronaut, so the whole thing fits a canvas of RONAUT_REACH radii
+            var shardRand = rng(0x5EED), bits = 12;
+            for (var f = 0; f < bits; f++) {
+                var far = 0.72 + 0.82 * Math.pow((f + shardRand()) / bits, 1.3);
+                var fa = limbMid + (shardRand() - 0.5) * 0.85;
+                var size2 = r * (0.2 - far * 0.085) * (0.6 + shardRand() * 0.6);
+                var spin = shardRand() * TWO_PI, sides = 4 + Math.floor(shardRand() * 3);
+                far = far * (1 + 0.06 * grow) + 0.03 * Math.sin(time * 0.25 + f * 1.9);
+                fa += 0.03 * Math.sin(time * 0.17 + f);
+                spin += time * 0.12 * (f % 2 ? 1 : -1);
+                c.globalAlpha = Math.max(0.3, Math.min(1, 1.3 - far * 0.55));
+                c.beginPath();
+                for (var v = 0; v < sides; v++) {
+                    var va = spin + v / sides * TWO_PI, vr = size2 * (0.5 + shardRand() * 0.5);
+                    var vx = Math.cos(fa) * far * r + Math.cos(va) * vr, vy = Math.sin(fa) * far * r + Math.sin(va) * vr;
+                    if (v) c.lineTo(vx, vy); else c.moveTo(vx, vy);
+                }
+                c.closePath();
+                c.fillStyle = body;
+                c.fill();
+                c.strokeStyle = ink;
+                c.lineWidth = (size2 > 3 ? 1.1 : 0.8) * lw;
+                c.stroke();
+            }
+            c.fillStyle = ink;
+            for (var g = 30; g > 0; g--) {
+                var gd = r * (0.6 + shardRand() * 1.2), ga = limbMid + (shardRand() - 0.5) * 1.1;
+                c.globalAlpha = 0.25 + shardRand() * 0.5;
+                c.beginPath();
+                c.arc(Math.cos(ga) * gd, Math.sin(ga) * gd, (0.4 + shardRand() * 0.7) * lw, 0, TWO_PI);
+                c.fill();
+            }
+            c.globalAlpha = 1;
+            c.restore();
+        }
+
         // A far-off little world, for depth
         function paintDwarf(c, d, dark) {
             c.save();
@@ -6577,11 +6794,9 @@
             c.stroke();
         }
 
-        // ---- The sun (light theme) or moon (dark theme): the big one that comes closer ----
-        // #sky-hero holds its layers and is moved and scaled as one: the body and, for the moon, a
-        // round window with its shadow in it, which slides across to change the phase. In the
-        // light theme a small moon (#sky-orbiter) goes round the sun, slipping behind it for half
-        // of each orbit.
+        // ---- The sun (light theme) or the planet Ronaut (dark theme): the big one that comes closer ----
+        // #sky-hero holds its canvas and is moved and scaled as one. In the light theme a small
+        // moon (#sky-orbiter) goes round the sun, slipping behind it for half of each orbit.
         function part(tag, id, cls) {
             var el = document.createElement(tag);
             el.id = id;
@@ -6591,11 +6806,7 @@
         }
         var hero = part('div', 'sky-hero', 'sky-layer');
         var body = part('canvas', 'sky-body', 'sky-part');
-        var disc = part('div', 'sky-disc', 'sky-part');
-        var shade = part('canvas', 'sky-shade', '');
-        disc.appendChild(shade);
         hero.appendChild(body);
-        hero.appendChild(disc);
         var orbiter = part('canvas', 'sky-orbiter', 'sky-layer');
         canvas.parentNode.insertBefore(orbiter, canvas.nextSibling);
         canvas.parentNode.insertBefore(hero, canvas.nextSibling);
@@ -6622,16 +6833,46 @@
             }
             return { x: x0 + (x1 - x0) * e, y: y0 + (y1 - y0) * e, r: r0 + (r1 - r0) * g, wide: margin >= 170, e: e };
         }
-        function moonPhase(e) { return 0.45 + 1.75 * e; } // thin crescent at the top, full at the bottom
+        // Ronaut's way in (dark theme): the same climb, except that with room at the sides it ends
+        // low in the corner, half off the screen. That keeps its lit side, where the waves stand,
+        // in the open margin as it looms, instead of behind the content.
+        function ronautPath(w, h, p) {
+            var at = bodyPath(w, h, p);
+            if (!at.wide) {
+                // Phones and small windows: further off the right edge than the moon sat, so it is
+                // mostly the waves that reach in behind the text
+                at.x += at.r * 0.45;
+                return at;
+            }
+            var margin = (w - 940) / 2;
+            var r0 = Math.max(44, Math.min(90, margin * 0.28)), r1 = Math.min(h * 0.36, margin * 1.25);
+            var x0 = w - margin / 2;
+            at.r = r0 + (r1 - r0) * Math.pow(p, 1.4);
+            at.x = x0 + (w + r1 * 0.12 - x0) * at.e;
+            at.y = h * (0.6 + 0.2 * at.e);
+            return at;
+        }
+        // Its waves at scroll progress p: how far they have risen, where the swell is on its way
+        // round, and the clock for the small movements (still under reduced motion, and on narrow
+        // screens, where the planet is half behind the panels and only the scroll moves it)
+        function ronautWaves(at, now) {
+            var time = !reduceMotion && at.wide ? now / 1000 : 0;
+            return { grow: 0.3 + 0.7 * Math.pow(at.p, 0.85), roll: time / 46 + at.p * 0.3, time: time, e: at.e };
+        }
 
-        // Size a canvas (CSS px) with a sharp, capped bitmap; returns its context in CSS px
-        function sizeCanvas(el, css) {
+        // Size a canvas (CSS px) with a sharp, capped bitmap; returns its context in CSS px, cleared.
+        // A canvas that is already the right size is wiped, not made anew (Ronaut is repainted often).
+        function sizeCanvas(el, css, cap) {
             var dpr = Math.min(window.devicePixelRatio || 1, 2);
-            var px = Math.min(1800, Math.round(css * dpr));
+            var px = Math.min(cap || 1800, Math.round(css * dpr));
             el.style.width = el.style.height = (px ? css : 0) + 'px';
-            el.width = el.height = px;
+            var same = el.width === px && el.height === px;
+            if (!same) el.width = el.height = px; // (setting the size also clears it)
             if (!px) return null;
             var c = el.getContext('2d');
+            if (same) {
+                if (c.reset) c.reset(); else el.width = px;
+            }
             c.setTransform(px / css, 0, 0, px / css, 0, 0);
             return c;
         }
@@ -6641,35 +6882,23 @@
             el.style.width = el.style.height = size + 'px';
         }
 
-        var heroDark = null, heroR = 0, heroC = 0, heroRi = 0, heroW = 0, heroH = 0, heroAt = null;
+        var heroDark = null, heroR = 0, heroC = 0, heroW = 0, heroH = 0, heroAt = null;
         var orbitR = 0, heroAlpha = null, lastHeroPaint = 0, lastScrollAt = 0, catchUp = null;
-        // Paint the layers for a body of radius r. Only size and theme need a repaint; the moon's
-        // phase is the shadow layer's position, set in placeHero.
-        function paintHero(r, dark) {
-            var E = dark ? 1.25 : 1.22; // how far the layers reach, in radii (moonlight / stipple)
+        var heroGrow = 0, heroRoll = 0;
+        // Paint the layers for a body of radius r. The sun needs a repaint only for a new size or
+        // theme; Ronaut also whenever its waves (see ronautWaves) have moved on.
+        function paintHero(r, dark, waves) {
+            var E = dark ? RONAUT_REACH : 1.22; // how far the layers reach, in radii (waves and pieces / stipple)
             var C = E * r;
             hero.style.width = hero.style.height = (2 * C) + 'px';
             if (dark) {
                 sizeCanvas(orbiter, 0);
-                // The face: moonlight, disc, seas, craters, outline (no shadow, see below)
                 setBox(body, 0, 0, 2 * C);
-                paintMoon(sizeCanvas(body, 2 * C), C, C, r, 3, true, true);
-                // The shadow: a dark hatched disc in a round window just inside the outline
-                var ri = r - (1.6 + r * 0.016) / 2, sr = ri * 1.04;
-                disc.style.display = '';
-                setBox(disc, C - ri, C - ri, 2 * ri);
-                shade.style.left = shade.style.top = (ri - sr) + 'px';
-                var sc = sizeCanvas(shade, 2 * sr);
-                sc.beginPath();
-                sc.arc(sr, sr, sr, 0, TWO_PI);
-                sc.fillStyle = 'rgba(17, 17, 17, 0.84)';
-                sc.fill();
-                sc.clip();
-                hatch(sc, sr, sr, sr, 4 * Math.max(1, r / 90), 'rgba(255, 255, 255, 0.13)', Math.max(1, r / 110));
-                heroRi = ri;
+                var bc = sizeCanvas(body, 2 * C, 2000);
+                bc.translate(C, C);
+                paintRonautHero(bc, r, waves.grow, waves.roll, waves.time, waves.e);
+                heroGrow = waves.grow; heroRoll = waves.roll;
             } else {
-                disc.style.display = 'none';
-                sizeCanvas(shade, 0);
                 setBox(body, 0, 0, 2 * C);
                 paintSun(sizeCanvas(body, 2 * C), C, C, r);
                 // The orbiting moon: lit from its upper left, turned to face the sun when placed
@@ -6689,14 +6918,14 @@
             return Math.min(1, Math.max(0, (window.pageYOffset || 0) / maxScroll));
         }
 
-        // Put the body where the scroll says. Moving, scaling, turning and the moon's phase are all
-        // CSS transforms; a repaint happens only when the size has drifted far enough that the
-        // scaled bitmap would get soft.
+        // Put the body where the scroll says. Moving, scaling and turning are CSS transforms; a
+        // repaint happens only when the size has drifted far enough that the scaled bitmap would
+        // get soft, or Ronaut's waves have moved on.
         // Where the body is right now
         function heroNow(dark) {
             if (!heroW || !heroH) return null;
             var p = progress();
-            var at = bodyPath(heroW, heroH, p);
+            var at = dark ? ronautPath(heroW, heroH, p) : bodyPath(heroW, heroH, p);
             // The sun's stippled glow reaches past its edge, so it rides a little further right to
             // keep it out of the content column
             if (!dark && at.wide) at.x += at.r * 0.2;
@@ -6713,11 +6942,16 @@
             var drift = Math.max(at.r / heroR, heroR / at.r);
             var now = performance.now();
             var busy = now - lastScrollAt < 150;
+            var waves = dark ? ronautWaves(at, now) : null;
             if (dark !== heroDark || drift > (busy ? 1.25 : 1.08)) {
                 if (dark !== heroDark || !busy || drift > 1.5 || now - lastHeroPaint > 200) {
-                    paintHero(at.r, dark);
+                    paintHero(at.r, dark, waves);
                     lastHeroPaint = now;
                 }
+            } else if (dark && now - lastHeroPaint > 90 && (Math.abs(waves.grow - heroGrow) > 0.008 || Math.abs(waves.roll - heroRoll) > 0.0012)) {
+                // Same size, the waves have moved on: the same bitmap, drawn again
+                paintHero(heroR, true, waves);
+                lastHeroPaint = now;
             }
             if (busy) {
                 clearTimeout(catchUp);
@@ -6725,11 +6959,7 @@
             }
             var s = at.r / heroR;
             hero.style.transform = 'translate(' + (at.x - heroC * s).toFixed(1) + 'px,' + (at.y - heroC * s).toFixed(1) + 'px) scale(' + s.toFixed(4) + ')';
-            if (dark) {
-                // The shadow slides off down and right, away from the light: crescent, half, full
-                var push = moonPhase(at.e);
-                shade.style.transform = 'translate(' + (push * heroRi * 0.8).toFixed(1) + 'px,' + (push * heroRi * 0.6).toFixed(1) + 'px)';
-            } else {
+            if (!dark) {
                 // The small moon's orbit: a steep ellipse, so it stays near the margin the sun sits in,
                 // one and a half laps over the page
                 var r = at.r, phi = 0.6 + p * TWO_PI * 1.5, tilt = -1.15;
@@ -6772,6 +7002,15 @@
         if (window.ResizeObserver) {
             new ResizeObserver(function() { measureScroll(); queuePlace(); }).observe(document.body);
         }
+        // Ronaut's swell keeps travelling when nobody scrolls: a look ~8 times a second, which
+        // repaints it when the waves have moved (placeHero). Wide screens and the dark theme only,
+        // and never while the tab is hidden. 0 turns it off: the waves then move with the scroll only.
+        var DRIFT_MS = 125;
+        if (DRIFT_MS && !reduceMotion) {
+            setInterval(function() {
+                if (!document.hidden && heroDark === true && heroAt && heroAt.wide) queuePlace();
+            }, DRIFT_MS);
+        }
 
         // Twinkling stars: not painted here, the meteor loop draws them (see drawMotion)
         var small = window.innerWidth < 768;
@@ -6788,9 +7027,10 @@
             });
         }
 
-        // The still sky: stars, the planet Ronaut, the far dwarf. Ronaut has no ring to fill the
-        // margin, so its body is drawn bigger than the ringed planet's was; its waves reach ~1.5r
-        // to the left and its pieces drift ~2.5r up and to the right
+        // The still sky: stars, the far dwarf, and in the light theme the planet Ronaut (in the dark
+        // theme Ronaut is the big body, and the little moon takes this spot: see paint). Ronaut has
+        // no ring to fill the margin, so its body is drawn bigger than the ringed planet's was; its
+        // waves reach ~1.5r to the left and its pieces drift ~2.5r up and to the right
         function skyLayout(w, h) {
             var margin = (w - 940) / 2;
             if (margin >= 170) {
@@ -6826,11 +7066,18 @@
             var bodies = skyLayout(w, h);
             bodies.planet.alpha *= dark ? 1 : 1.25;
             paintDwarf(ctx, bodies.dwarf, dark);
-            paintPlanet(ctx, bodies.planet, dark);
-            // A star can't twinkle in front of the planet (or among the pieces drifting off it)
+            var small = bodies.planet;
+            if (dark) {
+                // The moon, less than half lit, where the light theme has Ronaut
+                small.r = Math.max(8, small.r * 0.42);
+                paintSolid(ctx, small, 1.3, function(g) { paintMoon(g, 0, 0, small.r, 0.8, true, false); });
+            } else {
+                paintPlanet(ctx, small, dark);
+            }
+            // A star can't twinkle in front of it (or among the pieces drifting off the planet)
             for (var i = 0; i < twinkles.length; i++) {
                 var tw = twinkles[i];
-                tw.hidden = behind(tw.x * w, tw.y * h, bodies.planet, 2.3);
+                tw.hidden = behind(tw.x * w, tw.y * h, small, dark ? 1.4 : 2.3);
             }
             paintedW = w; paintedH = h; paintedDark = dark;
             // The sun/moon uses the same frame of reference
@@ -6930,7 +7177,7 @@
             var img = twinkleSprite(dark);
             // Placed on the still sky's size, so they line up with it (both canvases start top left)
             var sw = paintedW || w, sh = paintedH || h;
-            var hb = heroAt, reach = heroDark ? 1.25 : 1.43;
+            var hb = heroAt, reach = heroDark ? 1.75 : 1.43;
             for (var i = 0; i < twinkles.length; i++) {
                 var tw = twinkles[i];
                 if (tw.hidden || (hb && behind(tw.x * sw, tw.y * sh, hb, reach))) continue;
