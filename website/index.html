@@ -251,6 +251,24 @@
             opacity: 0;
         }
 
+        /* Lore: at a set change a Ronaut rides across the picture and leaves the set's name (drawn by
+           RonautRide). The ticker and track line step aside for it; it steps aside for the controls */
+        #video-ride {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: none;
+            transition: opacity 0.25s ease;
+        }
+        #player-container.ride-on #video-ride { display: block; }
+        #player-container.ride-on #ticker,
+        #player-container.ride-on #current-track,
+        #player-container.controls-up #video-ride {
+            opacity: 0;
+        }
+
         #cast-btn {
             position: absolute;
             bottom: 52px;
@@ -3104,6 +3122,7 @@
                 <source src="https://stream.ronautradio.la/live/abr/master.m3u8" type="application/x-mpegURL" />
             </video>
             <div id="overlay">
+                <canvas id="video-ride" aria-hidden="true"></canvas>
                 <div id="live-badge"><div id="live-dot"></div>LIVE</div>
                 <div id="ticker">Loading current set...</div>
                 <div id="current-track"></div>
@@ -4297,6 +4316,7 @@
                             if (miniStatus) miniStatus.textContent = 'NOW PLAYING';
                             if (miniTitle) { miniTitle.textContent = airingName; updateMiniTitleMarquee(); }
                             setMiniSignal('archive', setNumberOf(data.file));
+                            if (window.RonautRide) window.RonautRide.airing(data.file, data.elapsed, airingName, setNumberOf(data.file));
                             updateMediaSession(airingName, 'Ronaut Radio');
                         } else {
                             RonautMedia.artwork(null);
@@ -7581,6 +7601,309 @@
         update();
     })();
     </script>
+    <!-- Lore: when the next recorded set starts, a Ronaut rides across the picture and leaves the set's
+         name there for a moment. Drawn on #video-ride, a see-through layer over the player like the
+         ticker: the stream itself is untouched, so it shows on the page only (not in fullscreen, on
+         AirPlay or a TV). Never during a live show, a pick or on the Sets page. -->
+    <script>
+    (function() {
+        var container = document.getElementById('player-container');
+        var video = document.getElementById('ronaut-player');
+        var canvas = document.getElementById('video-ride');
+        if (!container || !video || !canvas || !canvas.getContext) return;
+        var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        var TWO_PI = Math.PI * 2;
+        var RIDE = 5.6, HOLD = 2.6, FADE = 0.7; // seconds: across the picture, the name held, the name gone
+
+        // The picture a viewer sees runs behind the server: /api/now-playing names the next set
+        // while the old one is still on screen. How far behind = how far this player sits from the
+        // end of the playlist, plus what the stream takes to get a moment into the playlist at all
+        // (PIPE; the 480p copy is made from the 1080p one, so it takes longer). TYPICAL is the whole
+        // delay, for a player that says nothing. First figures Dec 2 2026.
+        // The server looks for a new set every 5 s, so it notices one 2.5 s late on average (NOTICED)
+        // and the cut itself can't be hit from here: LATE aims him a few seconds after it (a little
+        // late reads fine, early doesn't).
+        var PIPE = 4, PIPE_LOW = 8, TYPICAL = 17, NOTICED = 2.5, LATE = 3;
+        // Without hls.js (an iPhone playing the stream itself): the distance to the end of the playlist
+        // jumps up whenever a new piece of the stream is listed and counts down in between; its peak
+        // over the last seconds is the steady figure
+        var edges = [];
+        function noteEdge() {
+            try {
+                var sk = video.seekable;
+                if (!sk || !sk.length) return;
+                var e = sk.end(sk.length - 1) - video.currentTime, now = Date.now();
+                if (!isFinite(e) || e < 0 || e > 75) return;
+                edges.push([now, e]);
+                while (edges.length && now - edges[0][0] > 12000) edges.shift();
+            } catch (err) {}
+        }
+        video.addEventListener('timeupdate', noteEdge);
+        video.addEventListener('emptied', function() { edges.length = 0; }); // another source: start over
+        function behind() {
+            var far = -1, low = video.videoHeight > 0 && video.videoHeight <= 480;
+            try {
+                // hls.js keeps the steady figure itself, and knows which copy's playlist it is following
+                // (for a few seconds after a switch that is not yet the copy on screen)
+                var h = window.hlsInstance;
+                if (h && h.media === video && h.latency > 0 && h.latency < 75) {
+                    far = h.latency;
+                    var level = h.levels && h.levels[h.loadLevel];
+                    if (level && level.height) low = level.height <= 480;
+                }
+            } catch (err) {}
+            if (far < 0) {
+                noteEdge();
+                for (var i = 0, now = Date.now(); i < edges.length; i++) if (now - edges[i][0] <= 12000 && edges[i][1] > far) far = edges[i][1];
+            }
+            return far < 0 ? TYPICAL : far + (low ? PIPE_LOW : PIPE);
+        }
+
+        function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+        function frac(x) { return x - Math.floor(x); }
+        function smooth(a, b, x) { var t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+        function hash(a, b) { var x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); }
+
+        // The OG in white ink, whatever the theme: the picture behind him is a dark room either way
+        var og = null;
+        function sprite() {
+            if (!og) { og = new Image(); og.src = 'assets/surfers/og-dj-dark.webp'; }
+            return og;
+        }
+
+        // The breaking wave that stands on the planet Ronaut (see paintRonaut), here on flat water
+        var WAVE = [[-1, -0.1], [-0.45, 0], [-0.05, 0.55], [0.3, 0.98], [0.5, 1.2], [0.9, 1.05], [1, 0.58],
+                    [0.82, 0.86], [0.6, 0.84], [0.5, 0.62], [0.4, 0.36], [0.5, 0.1], [0.8, -0.1]];
+
+        var W = 0, H = 0, ctx = null;
+        function fit() {
+            var w = container.clientWidth, h = container.clientHeight;
+            if (ctx && w === W && h === H) return;
+            var dpr = Math.min(window.devicePixelRatio || 1, 2);
+            canvas.width = Math.round(w * dpr);
+            canvas.height = Math.round(h * dpr);
+            ctx = canvas.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            W = w; H = h;
+        }
+
+        // The signal breaking in: a moment of static across the picture
+        function drawStatic(c, tt) {
+            if (tt > 0.5) return;
+            var k = 1 - tt / 0.5, f = Math.floor(tt * 30), thick = clamp(H / 450, 0.5, 1);
+            for (var i = 0; i < 16; i++) {
+                var y = hash(i, f * 1.3 + 0.7) * H, hh = (1 + hash(f, i * 2.9) * (i % 5 === 0 ? 18 : 4)) * thick;
+                c.fillStyle = i % 3 === 0 ? 'rgba(0, 0, 0, ' + (0.55 * k).toFixed(3) + ')' : 'rgba(255, 255, 255, ' + (0.32 * k).toFixed(3) + ')';
+                c.fillRect(0, y, W, hh);
+            }
+        }
+
+        // The name he leaves on the picture: uncovered behind him, held a moment, then gone
+        function drawStrap(c, tt, edge, base, ramp, lw, name, tag) {
+            var al = tt < RIDE ? 1 : 1 - smooth(RIDE + HOLD, RIDE + HOLD + FADE, tt);
+            if (al <= 0) return;
+            c.save();
+            // A darker foot under the name, so it reads on any picture; it thins out toward him
+            var right = tt < RIDE ? Math.min(W, edge + ramp * 0.5) : W, gy = H * 0.64, gh = H - gy;
+            var g = c.createLinearGradient(0, gy, 0, H);
+            g.addColorStop(0, 'rgba(0, 0, 0, 0)');
+            g.addColorStop(1, 'rgba(0, 0, 0, 0.8)');
+            c.fillStyle = g;
+            if (tt < RIDE) {
+                var solid = Math.max(0, right - ramp), n = 14;
+                c.globalAlpha = al;
+                if (solid > 0) c.fillRect(0, gy, solid, gh);
+                for (var k = 0; k < n; k++) {
+                    var xa = Math.max(0, solid + (right - solid) * k / n), xz = solid + (right - solid) * (k + 1) / n;
+                    c.globalAlpha = al * (1 - (k + 0.5) / n);
+                    if (xz > xa) c.fillRect(xa, gy, xz - xa + 0.5, gh);
+                }
+            } else {
+                c.globalAlpha = al;
+                c.fillRect(0, gy, W, gh);
+            }
+            // The water line he rode in on stays over the name while it is held (it takes over as his own fades)
+            if (tt >= RIDE - 0.45) {
+                c.globalAlpha = al * clamp((tt - RIDE + 0.45) / 0.45, 0, 1);
+                c.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+                c.lineWidth = lw;
+                c.beginPath();
+                c.moveTo(0, base + Math.sin(tt * 5) * 2.2);
+                for (var lx = 6; lx <= W + 6; lx += 6) c.lineTo(lx, base + Math.sin(lx * 0.03 + tt * 5) * 2.2);
+                c.stroke();
+            }
+            c.beginPath();
+            c.rect(0, 0, tt < RIDE ? Math.max(0, edge) : W, H);
+            c.clip();
+            c.globalAlpha = al;
+            var x = W * 0.035, y = H - H * 0.058, fs = clamp(H * 0.062, 14, 34);
+            c.textBaseline = 'alphabetic';
+            c.font = '500 ' + fs + 'px Oswald, "Arial Narrow", sans-serif';
+            while (fs > 11 && c.measureText(name).width > W * 0.93) { fs -= 1; c.font = '500 ' + fs + 'px Oswald, "Arial Narrow", sans-serif'; }
+            c.fillStyle = '#ffffff';
+            c.fillText(name, x, y);
+            c.font = clamp(H * 0.024, 9, 13) + 'px "Space Mono", "Courier New", monospace';
+            if ('letterSpacing' in c) c.letterSpacing = '2px';
+            c.fillStyle = '#ff6600';
+            c.fillText(tag, x, y - fs * 1.18);
+            if ('letterSpacing' in c) c.letterSpacing = '0px';
+            c.restore();
+        }
+
+        function draw(c, tt, name, tag) {
+            c.clearRect(0, 0, W, H);
+            var u = clamp(tt / RIDE, 0, 1);
+            var m = 0.7 * u + 0.3 * (u * u * (3 - 2 * u));
+            var size = clamp(H * 0.36, 60, 220), lw = clamp(H / 300, 1.1, 1.7);
+            var yb = H * 0.79;                             // the water he rides on, along the lower part of the picture
+            var xb = -size * 1.2 + (W + size * 2.6) * m;   // where the board meets it
+            var L = size * 0.95, Hh = size * 0.6, xw = xb - 0.92 * L, base = yb + Hh * 0.1;
+            function pt(s, v) { return [xw + s * L, yb - v * Hh]; }
+            function chain(P) {
+                var q = pt(P[0][0], P[0][1]);
+                c.beginPath();
+                c.moveTo(q[0], q[1]);
+                for (var i = 1; i + 2 < P.length; i += 3) {
+                    var a1 = pt(P[i][0], P[i][1]), a2 = pt(P[i + 1][0], P[i + 1][1]), a3 = pt(P[i + 2][0], P[i + 2][1]);
+                    c.bezierCurveTo(a1[0], a1[1], a2[0], a2[1], a3[0], a3[1]);
+                }
+            }
+            drawStatic(c, tt);
+            drawStrap(c, tt, xb - size * 0.3, base, size * 0.9, lw, name, tag);
+            if (tt >= RIDE) return;
+            var a = Math.min(1, tt / 0.35, (RIDE - tt) / 0.45), x, first;
+            c.save();
+            c.globalAlpha = a;
+            c.lineJoin = c.lineCap = 'round';
+            c.lineWidth = lw;
+            // The water he comes in on, lifting into the wave
+            var x0 = xw - L - size * 3.4, grad = c.createLinearGradient(x0, 0, xw - L, 0);
+            grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+            grad.addColorStop(1, 'rgba(255, 255, 255, 0.92)');
+            c.strokeStyle = grad;
+            c.beginPath();
+            for (x = x0, first = true; x <= xw - L; x += 6, first = false) {
+                var y = base + Math.sin(x * 0.03 + tt * 5) * 2.2 * Math.min(1, (xw - L - x) / 60);
+                if (first) c.moveTo(x, y); else c.lineTo(x, y);
+            }
+            c.lineTo(xw - L, base);
+            c.stroke();
+            // The wave
+            chain(WAVE);
+            c.fillStyle = 'rgba(17, 17, 17, 0.97)';
+            c.fill();
+            c.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+            c.stroke();
+            c.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+            c.lineWidth = lw * 0.6;
+            [0.3, 0.62].forEach(function(f) {
+                chain([[-1 + f * 0.9, 0], [-0.2 + f * 0.4, 0.1], [0.1 + f * 0.25, 0.45], [0.36 + f * 0.14, 0.92 - f * 0.2]]);
+                c.stroke();
+            });
+            // The water ahead of it
+            var x1 = xw + 0.8 * L, grad2 = c.createLinearGradient(x1, 0, x1 + size * 2.6, 0);
+            grad2.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+            grad2.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            c.strokeStyle = grad2;
+            c.lineWidth = lw;
+            c.beginPath();
+            c.moveTo(x1, base);
+            for (x = x1 + 6; x <= x1 + size * 2.6; x += 6) c.lineTo(x, base + Math.sin(x * 0.03 + tt * 5) * 2.2 * Math.min(1, (x - x1) / 60));
+            c.stroke();
+            // Spray thrown back off the lip
+            c.fillStyle = '#ffffff';
+            for (var j = 0; j < 30; j++) {
+                var life = frac(tt * 1.15 + j / 30), h1 = hash(j, 1.7), h2 = hash(j, 9.1);
+                var o = pt(0.95 - life * (1.2 + h1 * 1.6), 0.55 + h2 * 0.75 + Math.sin(life * Math.PI) * 0.35 - life * life * 0.5);
+                c.globalAlpha = a * (1 - life) * 0.85;
+                c.beginPath();
+                c.arc(o[0], o[1], (0.8 + h1 * 1.6) * lw / 1.7, 0, TWO_PI);
+                c.fill();
+            }
+            // The rider, on the face just ahead of the lip
+            c.globalAlpha = a;
+            var img = sprite();
+            if (img.complete && img.naturalWidth) {
+                var sh = size, sw = size * img.naturalWidth / img.naturalHeight;
+                c.translate(xb, yb - Hh * 0.16 + Math.sin(tt * 4) * size / 70);
+                c.rotate(Math.sin(tt * 2.6) * 0.045 - 0.03);
+                c.drawImage(img, -0.42 * sw, -0.74 * sh, sw, sh);
+            }
+            c.restore();
+        }
+
+        var run = null, timer = null;
+        function stop() {
+            if (!run) return;
+            cancelAnimationFrame(run.raf);
+            run = null;
+            if (ctx) ctx.clearRect(0, 0, W, H);
+            container.classList.remove('ride-on');
+        }
+        function frame(now) {
+            if (!run) return;
+            fit();
+            var tt = (now - run.t0) / 1000;
+            if (tt >= RIDE + HOLD + FADE || !W || !H) { stop(); return; }
+            draw(ctx, Math.max(0, tt), run.name, run.tag);
+            run.raf = requestAnimationFrame(frame);
+        }
+        function start(name, number) {
+            if (run) return;
+            var img = sprite();
+            function go() {
+                if (run) return;
+                container.classList.add('ride-on');
+                fit();
+                run = { t0: performance.now(), name: String(name || 'Ronaut Radio').toUpperCase(),
+                        tag: 'TRANSMISSION' + (typeof number === 'number' ? ' ' + ('00' + number).slice(-3) : '') };
+                run.raf = requestAnimationFrame(frame);
+            }
+            // (no rider, no ride: if his picture can't load, nothing happens)
+            if (img.complete && img.naturalWidth) go(); else img.addEventListener('load', go, { once: true });
+        }
+        // Is there a recorded set's moving picture on screen to ride across? (the bar's signal says what is on air)
+        function watching() {
+            if (reduceMotion || document.hidden || video.paused || video.readyState < 2) return false;
+            if (window._miniInSetsMode || container.offsetParent === null) return false;
+            var bar = document.getElementById('mini-player');
+            if (!bar || bar.getAttribute('data-signal') !== 'archive') return false;
+            var r = container.getBoundingClientRect();
+            var seen = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
+            return r.height > 120 && seen > r.height * 0.55;
+        }
+
+        var lastFile = null;
+        var preview = /[?&]ride=1(&|$)/.test(location.search); // ?ride=1: one ride as soon as the picture plays, to see it without waiting for a set to end
+        window.RonautRide = {
+            // Every now-playing answer for a recorded set on air (not live shows, picks or the Sets page):
+            // the file, how long the server has been on it, its title and number
+            airing: function(file, elapsed, name, number) {
+                if (!file) return;
+                if (preview) {
+                    preview = false;
+                    var tries = 0, wait = setInterval(function() {
+                        if (watching()) { clearInterval(wait); start(name, number); }
+                        else if (++tries > 240) clearInterval(wait);
+                    }, 500);
+                }
+                var known = lastFile !== null, changed = file !== lastFile;
+                lastFile = file;
+                // A file seen for the first time (page load, back from a pick or the Sets page) is not a set change
+                if (!known || !changed || run || timer) return;
+                var secs = behind() - NOTICED - (elapsed || 0) + LATE;
+                if (secs < -20) return; // it has been on this viewer's screen for a while already
+                timer = setTimeout(function() {
+                    timer = null;
+                    if (watching()) start(name, number);
+                }, Math.max(0, secs) * 1000);
+            },
+            play: start, // by hand, from the console
+            behind: behind
+        };
+    })();
+    </script>
+
     <script>
     /* Releases: the Ronaut Records catalogue from the label site's feed (newest first). A plain script tag,
        so no CORS; if it can't load, the section keeps its "All releases" link. The motion script's
