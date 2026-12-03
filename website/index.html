@@ -7922,7 +7922,21 @@
         var WAVE = [[-1, -0.1], [-0.45, 0], [-0.05, 0.55], [0.3, 0.98], [0.5, 1.2], [0.9, 1.05], [1, 0.58],
                     [0.82, 0.86], [0.6, 0.84], [0.5, 0.62], [0.4, 0.36], [0.5, 0.1], [0.8, -0.1]];
 
-        var W = 0, H = 0, ctx = null;
+        // On most laptops the foot of the picture is below the fold (it is as wide as the window and
+        // 16:9). So he rides, and the name sits, along the foot of the part that is on screen: S, its
+        // height, taken once when he starts (stage() gives it as a share of the whole picture)
+        var W = 0, H = 0, S = 0, ctx = null;
+        function stage() {
+            var r = container.getBoundingClientRect();
+            if (!r.height) return 1;
+            var bottom = Math.min(r.bottom, window.innerHeight);
+            var bar = document.getElementById('mini-player'); // (fixed to the foot of the window on phones)
+            if (bar && getComputedStyle(bar).position === 'fixed') {
+                var b = bar.getBoundingClientRect();
+                if (b.height && b.top > window.innerHeight / 2) bottom = Math.min(bottom, b.top);
+            }
+            return clamp((bottom - r.top) / r.height, 0.5, 1);
+        }
         function fit() {
             var w = container.clientWidth, h = container.clientHeight;
             if (ctx && w === W && h === H) return;
@@ -7951,10 +7965,16 @@
             if (al <= 0) return;
             c.save();
             // A darker foot under the name, so it reads on any picture; it thins out toward him
-            var right = tt < RIDE ? Math.min(W, edge + ramp * 0.5) : W, gy = H * 0.64, gh = H - gy;
-            var g = c.createLinearGradient(0, gy, 0, H);
+            var right = tt < RIDE ? Math.min(W, edge + ramp * 0.5) : W, gy = S - H * 0.36, gh = Math.min(H, S + H * 0.12) - gy;
+            var g = c.createLinearGradient(0, gy, 0, gy + gh);
             g.addColorStop(0, 'rgba(0, 0, 0, 0)');
-            g.addColorStop(1, 'rgba(0, 0, 0, 0.8)');
+            if (S < H - 1) {
+                // (the picture goes on below the fold: let the foot fade out again there)
+                g.addColorStop((S - gy) / gh, 'rgba(0, 0, 0, 0.8)');
+                g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            } else {
+                g.addColorStop(1, 'rgba(0, 0, 0, 0.8)');
+            }
             c.fillStyle = g;
             if (tt < RIDE) {
                 var solid = Math.max(0, right - ramp), n = 14;
@@ -7983,7 +8003,7 @@
             c.rect(0, 0, tt < RIDE ? Math.max(0, edge) : W, H);
             c.clip();
             c.globalAlpha = al;
-            var x = W * 0.035, y = H - H * 0.058, fs = clamp(H * 0.062, 14, 34);
+            var x = W * 0.035, y = S - H * 0.058, fs = clamp(H * 0.062, 14, 34);
             c.textBaseline = 'alphabetic';
             c.font = '500 ' + fs + 'px Oswald, "Arial Narrow", sans-serif';
             while (fs > 11 && c.measureText(name).width > W * 0.93) { fs -= 1; c.font = '500 ' + fs + 'px Oswald, "Arial Narrow", sans-serif'; }
@@ -8002,7 +8022,7 @@
             var u = clamp(tt / RIDE, 0, 1);
             var m = 0.7 * u + 0.3 * (u * u * (3 - 2 * u));
             var size = clamp(H * 0.36, 60, 220), lw = clamp(H / 300, 1.1, 1.7);
-            var yb = H * 0.79;                             // the water he rides on, along the lower part of the picture
+            var yb = S - H * 0.21;                         // the water he rides on, along the lower part of the picture
             var xb = -size * 1.2 + (W + size * 2.6) * m;   // where the board meets it
             var L = size * 0.95, Hh = size * 0.6, xw = xb - 0.92 * L, base = yb + Hh * 0.1;
             function pt(s, v) { return [xw + s * L, yb - v * Hh]; }
@@ -8090,6 +8110,7 @@
         function frame(now) {
             if (!run) return;
             fit();
+            S = H * run.stage;
             var tt = (now - run.t0) / 1000;
             if (tt >= RIDE + HOLD + FADE || !W || !H) { stop(); return; }
             draw(ctx, Math.max(0, tt), run.name, run.tag);
@@ -8102,7 +8123,7 @@
                 if (run) return;
                 container.classList.add('ride-on');
                 fit();
-                run = { t0: performance.now(), name: String(name || 'Ronaut Radio').toUpperCase(),
+                run = { t0: performance.now(), stage: stage(), name: String(name || 'Ronaut Radio').toUpperCase(),
                         tag: 'TRANSMISSION' + (typeof number === 'number' ? ' ' + ('00' + number).slice(-3) : '') };
                 run.raf = requestAnimationFrame(frame);
             }
