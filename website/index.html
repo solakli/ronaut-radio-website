@@ -7564,8 +7564,15 @@
         // in two colourways so it reads on either theme:
         // <pose>-dark.webp is white ink for dark mode, <pose>-light.webp black ink.
         // Sprites load lazily, only once a pose actually spawns in that theme.
+        // Fede's surfer (Dec 2026) is his own drawing and keeps his colours:
+        // fede-light is as he drew it, fede-dark has its black lines turned white.
         var SURFER_POSES = ['comic-01', 'comic-02', 'comic-03', 'comic-04',
-                            'comic-05', 'comic-06', 'comic-07', 'comic-08'];
+                            'comic-05', 'comic-06', 'comic-07', 'comic-08',
+                            'fede'];
+        // Where the tail of the board sits, from the middle of the sprite, as a
+        // share of its long side (the spray comes off it). Fede stands tall with
+        // the board at his feet; the comic poses share one average spot.
+        var SURFER_TAIL = { 'fede': [-0.27, 0.38] };
         var surferSprites = {};
         function surferSprite(pose, dark) {
             var key = pose + (dark ? '-dark' : '-light');
@@ -7647,8 +7654,9 @@
         // Tail of the board in world space: upper-left of the art, mirrored for
         // left-riders, tilted with the bank
         FlyingSurfer.prototype.tailPoint = function() {
-            var lx = -0.3 * this.size * this.dir;
-            var ly = 0.08 * this.size;
+            var t = SURFER_TAIL[this.pose] || [-0.3, 0.08];
+            var lx = t[0] * this.size * this.dir;
+            var ly = t[1] * this.size;
             var a = this.bank * this.dir;
             return {
                 x: this.x + lx * Math.cos(a) - ly * Math.sin(a),
