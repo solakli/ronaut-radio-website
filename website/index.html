@@ -7866,11 +7866,14 @@
         // while the old one is still on screen. How far behind = how far this player sits from the
         // end of the playlist, plus what the stream takes to get a moment into the playlist at all
         // (PIPE; the 480p copy is made from the 1080p one, so it takes longer). TYPICAL is the whole
-        // delay, for a player that says nothing. First figures Dec 2 2026.
+        // delay, for a player that says nothing.
+        // Measured Dec 2 2026 at a set change, in six players: the cut showed 12.3 to 15.5 s after the
+        // stream opened the next file; that less the player's own figure came to 1.6 to 3.0 s on
+        // 1080p and 5.9 to 6.0 s on 480p.
         // The server looks for a new set every 5 s, so it notices one 2.5 s late on average (NOTICED)
         // and the cut itself can't be hit from here: LATE aims him a few seconds after it (a little
         // late reads fine, early doesn't).
-        var PIPE = 4, PIPE_LOW = 8, TYPICAL = 17, NOTICED = 2.5, LATE = 3;
+        var PIPE = 2.4, PIPE_LOW = 6, TYPICAL = 14, NOTICED = 2.5, LATE = 3;
         // Without hls.js (an iPhone playing the stream itself): the distance to the end of the playlist
         // jumps up whenever a new piece of the stream is listed and counts down in between; its peak
         // over the last seconds is the steady figure
@@ -7911,7 +7914,7 @@
         function smooth(a, b, x) { var t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
         function hash(a, b) { var x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); }
 
-        // The OG in white ink, whatever the theme: the picture behind him is a dark room either way
+        // The OG in white ink, whatever the theme: he stands on his own dark wave, so he reads on any picture
         var og = null;
         function sprite() {
             if (!og) { og = new Image(); og.src = 'assets/surfers/og-dj-dark.webp'; }
