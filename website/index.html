@@ -3660,7 +3660,10 @@
         }
         function sync() {
             if (!video) return;
-            ms.playbackState = video.paused ? 'paused' : 'playing';
+            // On an iPhone the stream's sound comes from RonautBg's <audio>: iOS stops the picture in the
+            // background while the sound plays on
+            var paused = RonautBg && RonautBg.owns(video) ? !RonautBg.playing() : video.paused;
+            ms.playbackState = paused ? 'paused' : 'playing';
             var d = video.duration;
             if (seekable && d && isFinite(d)) {
                 try {
@@ -3720,6 +3723,668 @@
                 if (!ms) return;
                 meta = { title: title || 'Ronaut Radio', artist: artist || 'Los Angeles • Vinyl Only' };
                 show();
+            },
+            // playing or paused, read again (RonautBg: the sound changed without the picture doing so)
+            refresh: function() {
+                if (ms) sync();
+            }
+        };
+    })();
+
+    // Sound that carries on when an iPhone is locked or Safari is left.
+    // iOS stops a <video> as soon as its page is in the background but lets an <audio> play on. So on
+    // iPhones the stream's sound comes from an <audio> playing the sound-only copy of the stream
+    // (/live/abr/audio/, made on the server by ronaut-abr-audio) for as long as sound is on. The picture
+    // stays really muted and is kept in step with that sound. The rest of the page still talks to the
+    // <video>: while it holds the live stream, its muted, play() and pause() are answered here.
+    // Nothing below the first test runs in any other browser. ?bgaudio=0 switches it off, ?bgaudio=1
+    // forces it on in desktop Safari (tests), ?bgdebug=1 shows on the page what it is doing.
+    var RonautBg = (function() {
+        var OFF = { on: false, live: function() {}, owns: function() { return false; }, playing: function() { return false; }, state: function() { return null; } };
+        var qs = new URLSearchParams(window.location.search);
+        var force = qs.get('bgaudio'), DEBUG = qs.get('bgdebug') === '1';
+        var video = document.getElementById('ronaut-player');
+        var mutedProp = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted');
+        var LOG = [], hudEl = null;
+
+        function box() {
+            if (!hudEl) {
+                hudEl = document.createElement('pre');
+                hudEl.style.cssText = 'position:fixed;left:4px;right:4px;bottom:66px;z-index:2147483000;margin:0;padding:6px 8px;' +
+                    'background:rgba(0,0,0,.82);color:#9f9;font:10px/1.35 Menlo,monospace;text-align:left;white-space:pre-wrap;' +
+                    'word-break:break-word;pointer-events:none;border-radius:6px';
+                (document.body || document.documentElement).appendChild(hudEl);
+            }
+            return hudEl;
+        }
+
+        var why = force === '0' ? 'switched off (?bgaudio=0)'
+            : !/iPhone|iPod/.test(navigator.userAgent || '') && force !== '1' ? 'not an iPhone'
+            : !video || !window.Hls || !Hls.isSupported() || !Hls.Events || !Hls.Events.INIT_PTS_FOUND || !Hls.Events.FRAG_CHANGED
+                ? 'the picture does not play through hls.js here'
+            : '';
+        if (!why) {
+            var probe = document.createElement('audio');
+            if (typeof probe.getStartDate !== 'function' || !probe.canPlayType('application/vnd.apple.mpegurl') || !mutedProp || !mutedProp.set) {
+                why = 'no sound-only player in this browser';
+            }
+        }
+        if (why) {
+            if (DEBUG) box().textContent = 'background sound: off, ' + why + '\n' + navigator.userAgent;
+            return OFF;
+        }
+
+        var AUDIO_URL = 'https://stream.ronautradio.la/live/abr/audio/index.m3u8';
+        // Where each player is in the stream. hls.js reports the stream's own clock for the picture
+        // (INIT_PTS_FOUND); the sound-only playlist carries it in its dates: a piece's date, in 1/90000 s,
+        // mod 2^26 (745 s) is its first audio timestamp, and Safari gives the date at the <audio>'s playhead.
+        var MOD = 67108864, MOD_S = MOD / 90000;
+        var realPlay = HTMLMediaElement.prototype.play, realPause = HTMLMediaElement.prototype.pause;
+
+        var hls = null, live = false;       // the <video> holds the live stream
+        var sound = false;                  // the listener wants sound
+        var wantPlay = false;               // the listener wants the stream playing
+        var mode = 'audio';                 // who sounds: the <audio>, or the 'video' while the <audio> can't
+        var needTap = false;                // iOS refused to give a player sound without a tap: the next tap does it
+        var blind = false;                  // hls.js gave no clock for the picture: the picture keeps the sound
+        var aud = null, mine = { play: 0, pause: 0 };   // until when a play/pause of the <audio> is this code's own
+        var aPausedAt = 0, aStartAt = 0, aFails = 0, aRetry = null, aStop = null, aSeen = { ct: -1, t: 0, n: 0 }, warmOdd = 0, aKick = 0, aKicks = 0;
+        var hiddenAt = 0, visibleAt = 0, playReq = 0, pauseReq = 0, guessedPause = 0, vBlessed = false, vTouch = 0;
+        var cc = null, byCc = {}, hold = 0, aDate = null;
+        // The picture following the sound. A jump costs the picture `loss` seconds, `far` when the place still
+        // has to be downloaded; while it is held still it falls back `gain` seconds a second. All three are
+        // measured again on every phone.
+        var F = { d: null, last: null, n: 0, odd: 0, dark: 0, frozen: null, pending: null, lastJump: 0, jumps: [], relaxed: 0, loss: 0.44, far: 0.75, gain: 1.14 };
+        try {
+            var saved = JSON.parse(localStorage.getItem('rnt-bg') || 'null');
+            if (saved && saved.loss > 0.1 && saved.loss < 1.2) F.loss = saved.loss;
+            if (saved && saved.far > 0.1 && saved.far < 3) F.far = saved.far;
+            if (saved && saved.gain > 0.8 && saved.gain < 1.6) F.gain = saved.gain;
+        } catch (e) {}
+
+        function nop() {}
+        function now() { return Date.now(); }
+        function hidden() { return document.visibilityState === 'hidden'; }
+        function mod(x, m) { return ((x % m) + m) % m; }
+        var vLeft = mutedProp.get.call(video);        // the <video>'s real muted state as this code or the page last left it
+        function vMuted(m) {
+            if (m === undefined) return mutedProp.get.call(video);
+            vLeft = m;
+            if (mutedProp.get.call(video) !== m) mutedProp.set.call(video, m);
+        }
+        function pip() { return video.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === video; }
+        function inView() {
+            if (video.webkitDisplayingFullscreen || document.fullscreenElement === video || pip()) return true;
+            var r = video.getBoundingClientRect();
+            return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight;
+        }
+        function log(s) {
+            LOG.push(new Date().toTimeString().slice(0, 8) + ' ' + s);
+            if (LOG.length > 80) LOG.shift();
+            if (DEBUG) { try { console.log('[bg] ' + s); } catch (e) {} hud(); }
+        }
+        function hud() {
+            if (!DEBUG) return;
+            var lat = hls && typeof hls.latency === 'number' ? hls.latency.toFixed(1) : '-';
+            box().textContent =
+                'background sound: ' + (live ? 'live' : 'not the live stream') + ' | sound ' + (sound ? 'ON' : 'off') +
+                ' | ' + (wantPlay ? 'play' : 'pause') + ' | from ' + mode + (needTap ? ' | NEEDS A TAP' : '') + (blind ? ' | no clock' : '') + '\n' +
+                'audio: ' + (aud ? (aud.paused ? 'paused' : 'playing') + (aud.muted ? ' muted' : ' SOUND') + ' rs' + aud.readyState + ' ' + aud.currentTime.toFixed(1) + 's' : 'none') +
+                ' | video: ' + (video.paused ? 'paused' : 'playing') + (vMuted() ? ' muted' : ' SOUND') + ' rs' + video.readyState + ' ' + lat + 's behind\n' +
+                'picture vs sound: ' + (F.d === null ? '-' : Math.round(F.d * 1000) + ' ms') + ' | jump ' + F.loss.toFixed(2) + '/' + F.far.toFixed(2) + ' hold ' + F.gain.toFixed(2) +
+                ' | ' + document.visibilityState + (wake ? ' | screen kept on' : '') + ' | hls.js ' + (Hls.version || '?') + (window.ManagedMediaSource ? ' mms' : ' mse') + '\n' +
+                LOG.slice(-14).join('\n');
+        }
+        function refresh() {
+            RonautMedia.refresh();
+            hud();
+        }
+        // The page's buttons read the <video>: tell them its sound changed
+        function announce() {
+            try { video.dispatchEvent(new Event('volumechange')); } catch (e) {}
+            refresh();
+        }
+
+        // The page's own code keeps using the <video>: these answer for it while it holds the live stream
+        Object.defineProperty(video, 'muted', {
+            configurable: true, enumerable: true,
+            get: function() { return live ? !sound : mutedProp.get.call(video); },
+            set: function(m) { if (live) setSound(!m); else vMuted(!!m); }
+        });
+        video.play = function() { return live ? userPlay() : realPlay.call(video); };
+        video.pause = function() { if (live) userPause(); else realPause.call(video); };
+
+        function makeAudio() {
+            if (aud) return;
+            aud = document.createElement('audio');
+            aud.id = 'ronaut-sound';
+            aud.preload = 'none';
+            aud.muted = true;
+            aud.style.display = 'none';
+            aud.addEventListener('playing', function() {
+                aFails = 0;
+                log('sound-only player: playing');
+                refresh();
+            });
+            aud.addEventListener('play', function() {
+                if (now() < mine.play) { mine.play = 0; return; }
+                // Not asked for here: the phone resumed it (a call ended)
+                if (!live || !sound || wantPlay) return;
+                log('sound-only player: resumed by the phone');
+                wantPlay = true;
+                if (!hidden()) { playReq = now(); realPlay.call(video).catch(nop); }
+                refresh();
+            });
+            aud.addEventListener('pause', function() {
+                var t = now();
+                aPausedAt = t;
+                if (t < mine.pause) { mine.pause = 0; return; }
+                if (!aud.paused) return;                          // started again since
+                if (!live || !sound || !wantPlay || mode !== 'audio') return;
+                // iOS lets one player with sound play at a time. The picture is muted, so its start should not
+                // stop this one; if it does all the same, start again (once: twice in a row is a real stop)
+                if (!hidden() && !video.paused && (t - playReq < 700 || t - visibleAt < 1500) && t - aKick > 10000) {
+                    aKick = t;
+                    log('sound-only player: stopped as the picture started, started again');
+                    startAudio();
+                    return;
+                }
+                // Not asked for here: the phone stopped it (a call, another app's sound, headphones pulled out)
+                log('sound-only player: paused by the phone');
+                wantPlay = false;
+                pauseReq = now(); realPause.call(video);
+                refresh();
+            });
+            aud.addEventListener('error', function() {
+                aFails++;
+                log('sound-only player: error ' + (aud.error ? aud.error.code : '?') + ' (' + aFails + ')');
+                if (!live || !sound || !wantPlay) return;
+                if (mode === 'audio' && !hidden()) toVideo('the sound-only copy failed');
+                clearTimeout(aRetry);
+                aRetry = setTimeout(retry, Math.min(60000, 3000 * Math.pow(2, aFails - 1)));
+            });
+            (document.body || document.documentElement).appendChild(aud);
+        }
+        function retry() {
+            if (live && sound && wantPlay && !blind) soundOn();
+        }
+        // fresh: from the stream's present (a new load) instead of from where it was paused
+        function startAudio(fresh) {
+            var t = now();
+            clearTimeout(aRetry);
+            if (fresh || !aud.getAttribute('src') || aud.error || (aud.paused && t - aPausedAt > 10000)) {
+                mine.pause = t + 1000;
+                aud.src = AUDIO_URL;
+                try { aud.load(); } catch (e) {}
+                aDate = null; aSeen.n = 0; warmOdd = 0;
+                unsteady();
+            }
+            aSeen.t = t;
+            if (!aud.paused) return;
+            aStartAt = t; mine.play = t + 1000;
+            var p = aud.play();
+            if (p && p.catch) p.catch(function(e) {
+                if (!e || e.name !== 'NotAllowedError') return;     // AbortError: a newer start took over
+                log('sound-only player: refused without a tap');
+                needTap = true;
+                if (live && sound && wantPlay && mode === 'audio' && !hidden()) toVideo('it needs a tap');
+                refresh();
+            });
+        }
+        function pauseAudio() {
+            if (aud && !aud.paused) { mine.pause = now() + 1000; aud.pause(); }
+            aPausedAt = now();
+        }
+        // Stop it and its download
+        function stopAudio() {
+            clearTimeout(aStop); clearTimeout(aRetry);
+            aStartAt = 0;
+            if (!aud) return;
+            pauseAudio();
+            if (aud.getAttribute('src')) { aud.removeAttribute('src'); try { aud.load(); } catch (e) {} }
+        }
+
+        // Sound is wanted and the stream is to play: start the <audio> (inside the tap, when there is one)
+        function soundOn() {
+            clearTimeout(aStop);
+            if (blind) { mode = 'video'; vMuted(false); return; }
+            makeAudio();
+            if (mode === 'audio') { aud.muted = false; vMuted(true); }
+            else { aud.muted = true; vMuted(false); }     // the picture sounds; the <audio> takes over once it plays
+            startAudio();
+        }
+        function soundOff() {
+            vMuted(true);
+            if (!aud) return;
+            aud.muted = true;
+            clearTimeout(aStop);
+            // it plays on muted for a moment, so sound back on is instant and at the same place
+            if (hidden()) stopAudio(); else aStop = setTimeout(function() { if (!sound) stopAudio(); }, 20000);
+        }
+        function setSound(s) {
+            s = !!s;
+            if (s === sound) return;
+            sound = s;
+            log('sound ' + (s ? 'on' : 'off'));
+            if (s) {
+                mode = blind ? 'video' : 'audio';
+                if (!video.paused) { vBlessed = true; realPlay.call(video).catch(nop); }    // so iOS lets it take the sound back later
+                if (wantPlay) soundOn(); else if (mode === 'video') vMuted(false);
+            } else {
+                soundOff();
+            }
+            announce();
+        }
+        // The <audio> can't carry the sound (its copy is missing, late or stuck): the picture does, as it used to
+        function toVideo(why) {
+            if (mode === 'video') return;
+            log('sound from the picture: ' + why);
+            mode = 'video';
+            if (aud) aud.muted = true;
+            vMuted(false);
+            if (wantPlay && video.paused && !hidden()) {      // iOS stops a picture that is given sound without a tap
+                vMuted(true); needTap = true;
+                playReq = now(); realPlay.call(video).catch(nop);
+            }
+            unsteady();
+            refresh();
+        }
+        function toAudio() {
+            aud.muted = false;
+            if (aud.paused) {                                 // and an <audio> that is given sound without one
+                aud.muted = true; needTap = true;
+                mine.pause = mine.play = now() + 1000;
+                var p = aud.play(); if (p && p.catch) p.catch(nop);
+                log('sound-only player: needs a tap to take the sound');
+                refresh();
+                return;
+            }
+            vMuted(true);
+            mode = 'audio';
+            aKicks = 0;
+            log('sound from the sound-only player');
+            unsteady();
+            refresh();
+        }
+
+        // play() and pause() from the page: its buttons, the lock screen, a change of page
+        function userPlay() {
+            wantPlay = true;
+            playReq = now();
+            aKicks = 0;
+            var p;
+            if (sound && mode === 'audio' && hidden() && !pip()) {
+                // From the lock screen: only the sound starts. The picture does when the page is back, so it
+                // can never run (and download) unseen.
+                p = Promise.resolve();
+            } else {
+                p = realPlay.call(video);
+                if (p && p.catch) p.catch(function(e) {       // refused (Low Power Mode, no tap yet): it stays paused
+                    if (e && e.name === 'NotAllowedError' && live && video.paused && !hidden()) { wantPlay = false; pauseAudio(); refresh(); }
+                });
+            }
+            if (sound) soundOn();
+            refresh();
+            return p;
+        }
+        function userPause() {
+            wantPlay = false;
+            pauseReq = now();
+            realPause.call(video);      // while iOS holds the picture in the background too: it then stays paused on return
+            pauseAudio();
+            refresh();
+        }
+
+        // A pause nobody here asked for: the phone stopping the picture in the background (the sound carries
+        // on), or a tap on the picture's own pause button (the sound stops too)
+        video.addEventListener('pause', function() {
+            if (!live) return;
+            var t = now();
+            if (t - pauseReq < 1000) { pauseReq = 0; return; }
+            if (hidden() && !pip()) { log('picture stopped by the phone'); return; }
+            if (pip()) { log('paused in the small window'); userPause(); return; }
+            // Page in front: most likely the button, surely so right after a touch on the picture. But the phone
+            // may stop the picture a moment before it calls the page hidden, so wait and see.
+            setTimeout(function() {
+                if (!live || !video.paused || !wantPlay) return;
+                if (hiddenAt >= t - 100) { log('picture stopped by the phone, just before the page was hidden'); return; }
+                // out of sight it has no button to tap: iOS stops a muted picture that is scrolled away, and
+                // starts it again itself
+                if (!inView()) { log('picture stopped out of sight'); return; }
+                log('paused with the picture\'s own button');
+                guessedPause = now();
+                wantPlay = false;
+                pauseAudio();
+                refresh();
+            }, t - vTouch < 1200 ? 120 : 350);
+        });
+        video.addEventListener('play', function() {
+            if (!live) return;
+            var t = now();
+            if (t - playReq < 1500 || wantPlay) return;
+            if (sound && !pip() && (hidden() || t - visibleAt < 1500 || !inView())) {   // the phone woke it; the listener had paused
+                log('picture woken by the phone while paused: stopped again');
+                pauseReq = t; realPause.call(video);
+                return;
+            }
+            log('played with the picture\'s own button');
+            wantPlay = true;
+            if (sound) soundOn();
+            refresh();
+        });
+        // The picture's own speaker button (Safari's controls, fullscreen) changes its real muted state
+        video.addEventListener('volumechange', function(e) {
+            if (!e.isTrusted) return;
+            var real = vMuted();
+            if (real === vLeft) return;                           // as left here
+            vLeft = real;
+            if (!live) return;
+            if (real) { log('sound off with the picture\'s own button'); setSound(false); return; }
+            if (sound) {
+                // it shows crossed out while the <audio> sounds, so a tap on it means off
+                log('sound off with the picture\'s own button');
+                vMuted(true);
+                setSound(false);
+                return;
+            }
+            // on: the picture sounds at once, the <audio> takes over as soon as it plays
+            log('sound on with the picture\'s own button');
+            sound = true; mode = 'video';
+            if (wantPlay) soundOn();
+            announce();
+        });
+
+        // Any tap lets iOS start these players, or give them sound, later without one
+        function onTap(e) {
+            if (e.target === video || (e.target && e.target.closest && e.target.closest('#player-container'))) vTouch = now();
+            makeAudio();
+            try {
+                if (!aud.getAttribute('src')) aud.load();
+                else if (!aud.paused) aud.play().catch(nop);
+                if (live && sound && !video.paused && (!vBlessed || needTap)) { vBlessed = e.type === 'click'; realPlay.call(video).catch(nop); }
+            } catch (err) {}
+            if (needTap && live && sound && wantPlay) {
+                needTap = false;
+                log('tap: the sound-only player tries again');
+                mode = blind ? 'video' : 'audio';
+                soundOn();
+                refresh();
+            }
+        }
+        window.addEventListener('touchend', onTap, true);
+        window.addEventListener('click', onTap, true);
+
+        document.addEventListener('visibilitychange', function() {
+            var t = now();
+            if (hidden()) {
+                hiddenAt = t;
+                log('page hidden');
+                unfreeze();
+                if (!live) return;
+                if (!sound) stopAudio();                       // nothing to carry
+                else if (guessedPause && t - guessedPause < 600) {    // that pause was the phone's after all
+                    guessedPause = 0;
+                    log('...the pause just before was the phone\'s: sound on again');
+                    wantPlay = true;
+                    soundOn();
+                    refresh();
+                }
+                return;
+            }
+            visibleAt = t;
+            log('page back');
+            if (!live || !sound) return;                       // without sound the picture is the phone's business, as before
+            unsteady();
+            if (wantPlay && video.paused) { playReq = t; realPlay.call(video).catch(nop); }
+            else if (!wantPlay && !video.paused) { pauseReq = t; realPause.call(video); }
+            if (wantPlay && (!aud || aud.paused || aud.error)) soundOn();
+            setTimeout(tick, 150);                             // the picture rejoins the sound without waiting for the next round
+            setTimeout(tick, 450);
+            refresh();
+        });
+        if (DEBUG) {
+            ['pagehide', 'pageshow'].forEach(function(n) { window.addEventListener(n, function() { log('window ' + n); }); });
+            ['freeze', 'resume'].forEach(function(n) { document.addEventListener(n, function() { log('document ' + n); }); });
+            ['webkitbeginfullscreen', 'webkitendfullscreen', 'webkitpresentationmodechanged'].forEach(function(n) {
+                video.addEventListener(n, function() { log('picture ' + n); });
+            });
+        }
+
+        // ── The picture follows the sound ──
+        function details() {
+            var d = hls && (hls.latestLevelDetails || (hls.levels && hls.levels[hls.currentLevel] && hls.levels[hls.currentLevel].details));
+            return d && typeof d.edge === 'number' && typeof d.fragmentStart === 'number' ? d : null;
+        }
+        // How far the picture is ahead of the sound, in seconds and wrapped to ±373 s; null when unknown
+        function offset() {
+            var m = cc === null ? null : byCc[cc];
+            if (!m || !aud) return null;
+            var date;
+            try { date = aud.getStartDate().getTime(); } catch (e) { return null; }
+            if (!isFinite(date)) return null;
+            if (aDate !== null && Math.abs(date - aDate) > 50) hold = now() + 3000;   // the sound crossed a join in the stream
+            aDate = date;
+            var v = m.base * (90000 / m.scale) + video.currentTime * 90000;
+            var a = (date + aud.currentTime * 1000) * 90;
+            return (mod(v - a + MOD / 2, MOD) - MOD / 2) / 90000;
+        }
+        // The place in the picture's timeline where the sound is now, if it is one the stream still lists
+        function soundPlace(d) {
+            var det = details();
+            var x = video.currentTime - d;
+            if (!det) return Math.abs(d) < 30 ? x : null;
+            var lo = det.fragmentStart + 1, hi = det.edge - 4;
+            x += Math.round(((lo + hi) / 2 - x) / MOD_S) * MOD_S;
+            return x > lo && x < hi ? x : null;
+        }
+        function unsteady() { F.last = null; F.n = 0; }
+        function unfreeze() {
+            if (!F.frozen) return;
+            clearTimeout(F.frozen); F.frozen = null;
+            try { video.playbackRate = 1; } catch (e) {}
+            unsteady();
+        }
+        // Picture a little ahead: hold it still for that long (exact to a few hundredths of a second)
+        function freeze(d, t) {
+            var held = Math.max(0.03, (d - 0.02) / F.gain);
+            F.pending = { held: held, d0: d, at: t };
+            unsteady();
+            log('picture ' + Math.round(d * 1000) + ' ms ahead of the sound: held');
+            F.frozen = setTimeout(unfreeze, held * 1000);
+            try { video.playbackRate = 0; } catch (e) {}
+        }
+        // Picture behind, or far ahead: jump to just ahead of the sound
+        function jump(d, place, t, most) {
+            F.jumps = F.jumps.filter(function(x) { return t - x < 60000; });
+            if (F.jumps.length >= most) {
+                if (most < 8 && t >= F.relaxed) { F.relaxed = t + 120000; log('picture will not settle: left within 0.3 s for a while'); }
+                return;
+            }
+            var b = video.buffered, near = false, x = place + F.loss + 0.04;
+            for (var i = 0; i < b.length; i++) if (x >= b.start(i) && x + 1 <= b.end(i)) near = true;
+            // Aim a little ahead of the sound: a picture that lands early is put right by a short hold, one
+            // that lands late needs a second jump
+            var lead = (near ? F.loss : F.far) + 0.04, to = place + lead;
+            F.pending = { jump: true, lead: lead, near: near, at: t };
+            F.lastJump = t; F.jumps.push(t);
+            unsteady();
+            log('picture ' + Math.abs(d).toFixed(2) + ' s ' + (d > 0 ? 'ahead of' : 'behind') + ' the sound: jump');
+            try { video.currentTime = to; } catch (e) {}
+        }
+        // What the last jump or hold really did, for the next one
+        function learn(d, t) {
+            var p = F.pending;
+            F.pending = null;
+            if (t - p.at > 10000) return;
+            if (p.jump) {
+                var cost = p.lead - d;
+                if (p.near) { if (cost > 0.1 && cost < 1.2) F.loss = 0.6 * F.loss + 0.4 * cost; }
+                else if (cost > 0.1 && cost < 3) F.far = 0.6 * F.far + 0.4 * cost;
+            } else {
+                var g = (p.d0 - d) / p.held;
+                if (p.held >= 0.1 && g > 0.8 && g < 1.6) F.gain = 0.6 * F.gain + 0.4 * g;
+            }
+            log('picture ' + (d <= 0.06 && d >= -0.07 ? 'in step' : 'now') + ' (' + Math.round(d * 1000) + ' ms)');
+            try { localStorage.setItem('rnt-bg', JSON.stringify({ loss: +F.loss.toFixed(3), far: +F.far.toFixed(3), gain: +F.gain.toFixed(3) })); } catch (e) {}
+        }
+        function follow(t) {
+            F.d = null;
+            if (F.frozen) return;
+            if ((hidden() && !pip()) || mode !== 'audio' || !sound || !wantPlay || !aud || aud.paused || aud.readyState < 3 || video.paused) { unsteady(); F.pending = null; F.dark = 0; return; }
+            var playing = !video.seeking && video.readyState >= 3;
+            var d = offset();
+            if (d === null) {
+                unsteady();
+                // The two can't be compared (a new hls.js with no clock for the picture?): the picture keeps the
+                // sound, in step as before
+                if (playing && ++F.dark > 24) { blind = true; toVideo('the two players can not be compared'); stopAudio(); }
+                return;
+            }
+            F.dark = 0;
+            var place = soundPlace(d);
+            if (place === null) {
+                // The two are not in the same stretch of the stream: one of them is off
+                unsteady();
+                var lat = typeof hls.latency === 'number' ? hls.latency : 0;
+                if (!(lat > 2 && lat < 35)) {                  // the picture: bring it to the stream's present
+                    F.odd = 0;
+                    if (!video.seeking && t >= hold && t - F.lastJump > 4000 && hls.liveSyncPosition) {
+                        F.lastJump = t; F.pending = null;
+                        log('picture far from the stream\'s present: jump there');
+                        try { video.currentTime = hls.liveSyncPosition; } catch (e) {}
+                    }
+                } else if (playing && t >= hold && ++F.odd >= 4) {   // the sound: its copy is stale
+                    F.odd = 0;
+                    toVideo('the sound-only copy is out of step with the stream');
+                    stopAudio();
+                    aRetry = setTimeout(retry, 30000);
+                }
+                return;
+            }
+            F.odd = 0;
+            d = video.currentTime - place;                     // the same figure, unwrapped
+            F.d = d;
+            var was = F.last;
+            F.n = was !== null && Math.abs(d - was) < 0.03 ? F.n + 1 : 0;
+            F.last = d;
+            var steady = playing && t >= hold && F.n >= 2;
+            if (steady && F.pending) learn(d, t);
+            if (Math.abs(d) > 1.5) {                           // far apart (sound just on, back from the lock screen): at once
+                if (!video.seeking && t >= hold && was !== null && Math.abs(d - was) < 0.8 && t - F.lastJump > 1500) jump(d, place, t, 8);
+                return;
+            }
+            // In step: the picture up to 0.06 s early or 0.07 s late. Early is put right by a hold too short to
+            // see, late only by another jump.
+            if (!steady || (t < F.relaxed ? Math.abs(d) <= 0.3 : d <= 0.06 && d >= -0.07)) return;
+            if (d > 0 && d <= 0.8) freeze(d, t);
+            else if (t - F.lastJump > 3000) jump(d, place, t, 5);
+        }
+
+        // A picture with sound keeps an iPhone's screen on; a muted one doesn't, so while the <audio> sounds for
+        // it the page asks for the same. iOS drops the lock when the page is hidden: asked again on return.
+        var wake = null, wakeBusy = false, wakeNext = 0;
+        function keepAwake(t) {
+            var want = live && sound && wantPlay && mode === 'audio' && !video.paused && !hidden();
+            if (!want) {
+                if (wake) { var w = wake; wake = null; try { w.release().catch(nop); } catch (e) {} }
+                return;
+            }
+            if (wake || wakeBusy || t < wakeNext || !navigator.wakeLock || !navigator.wakeLock.request) return;
+            wakeBusy = true;
+            navigator.wakeLock.request('screen').then(function(w) {
+                wakeBusy = false; wake = w;
+                w.addEventListener('release', function() { if (wake === w) wake = null; });
+            }, function() { wakeBusy = false; wakeNext = now() + 15000; });
+        }
+
+        function tick() {
+            var t = now();
+            keepAwake(t);
+            if (!live) return;
+            if (!F.frozen && video.playbackRate === 0) { try { video.playbackRate = 1; } catch (e) {} }
+            if (aud && sound && wantPlay) {
+                if (aud.currentTime !== aSeen.ct) { aSeen.ct = aud.currentTime; aSeen.t = t; aSeen.n++; }
+                var started = aSeen.n >= 3;                    // it has really played
+                var stuck = started && !aud.paused ? t - aSeen.t : 0;
+                if (started) aStartAt = 0;
+                if (mode === 'video') {
+                    if (aud.paused && aud.getAttribute('src') && !aud.error && !needTap && !blind && t - aPausedAt > 1500 && aKicks < 6) {
+                        // iOS stops the other players when a picture with sound starts: the <audio> starts again
+                        aKicks++;
+                        log('sound-only player: found stopped, started again');
+                        startAudio();
+                    }
+                    // the <audio> takes the sound over once it plays, at about the place the picture is at
+                    else if (started && stuck < 1500 && !needTap && !blind && !aud.paused && aud.readyState >= 3) {
+                        var d = offset(), place = d === null ? null : soundPlace(d);
+                        if (hidden() || video.paused || (place !== null && video.currentTime - place < 8)) toAudio();
+                        else if (++warmOdd > 20) {
+                            warmOdd = 0;
+                            log('sound-only copy still out of step: another try in half a minute');
+                            stopAudio();
+                            aRetry = setTimeout(retry, 30000);
+                        }
+                    }
+                } else if (aStartAt && t - aStartAt > 5000) {
+                    aStartAt = 0;
+                    if (!hidden()) toVideo('the sound-only copy is slow to start');
+                } else if (stuck > 5000 && !hidden() && !video.paused) {
+                    // it comes back from the stream's present, not from where it stopped
+                    toVideo('the sound-only copy stopped');
+                    startAudio(true);
+                } else if (stuck > 45000) {                    // in the background: Safari's player waits for its copy by
+                    log('sound-only player stuck: loaded again'); // itself; this is for one that never comes back
+                    startAudio(true);
+                }
+            }
+            follow(t);
+            hud();
+        }
+        setInterval(tick, 500);
+
+        function setLive(h) {
+            if (!h) {
+                if (!live) return;
+                live = false; hls = null; cc = null; byCc = {};
+                unfreeze();
+                stopAudio();
+                needTap = false;
+                vMuted(!sound);                                // the player itself carries the sound from here (a set)
+                log('picture: no longer the live stream');
+                refresh();
+                return;
+            }
+            if (!live) { sound = !vMuted(); wantPlay = !video.paused; mode = blind ? 'video' : 'audio'; }
+            live = true; hls = h; cc = null; byCc = {}; hold = 0;
+            unsteady();
+            if (sound && mode === 'audio') vMuted(true);       // the <audio> takes the sound once the stream plays
+            h.on(Hls.Events.INIT_PTS_FOUND, function(e, d) {
+                if (h === hls && d && d.frag && typeof d.initPTS === 'number' && d.timescale > 0) byCc[d.frag.cc] = { base: d.initPTS, scale: d.timescale };
+            });
+            h.on(Hls.Events.FRAG_CHANGED, function(e, d) {
+                if (h !== hls || !d || !d.frag || d.frag.cc === cc) return;
+                cc = d.frag.cc;
+                hold = now() + 3000;                           // a join in the stream: let both players get across it
+            });
+            log('picture: the live stream');
+            refresh();
+        }
+
+        return {
+            on: true,
+            // h: the hls.js instance playing the live stream in the player; null when the player turns to a set
+            live: setLive,
+            // the lock screen's playing/paused for player v comes from here
+            owns: function(v) { return live && sound && v === video; },
+            playing: function() { return wantPlay; },
+            state: function() {
+                return {
+                    live: live, sound: sound, wantPlay: wantPlay, mode: mode, needTap: needTap, blind: blind, d: F.d, steady: F.n >= 2,
+                    loss: F.loss, far: F.far, gain: F.gain, jumps: F.jumps.length, frozen: !!F.frozen, awake: !!wake,
+                    audio: aud ? { paused: aud.paused, muted: aud.muted, ready: aud.readyState, t: aud.currentTime, src: !!aud.getAttribute('src'), error: aud.error ? aud.error.code : 0 } : null,
+                    video: { paused: video.paused, muted: vMuted(), rate: video.playbackRate, ready: video.readyState, seeking: video.seeking, t: video.currentTime },
+                    log: LOG.slice()
+                };
             }
         };
     })();
@@ -3765,6 +4430,7 @@
             hlsInstance = new Hls(config);
             hlsInstance.loadSource(src);
             hlsInstance.attachMedia(video);
+            RonautBg.live(hlsInstance); // iPhones: the stream's sound comes from an <audio> that plays on in the background
             if (liveWaiting) {
                 var waitingHls = hlsInstance;
                 loadOnFirstPlay(function() {
@@ -3847,6 +4513,7 @@
         if (setsPlayerLoaded()) stopSetsPlayer();
 
         // Destroy HLS instance
+        RonautBg.live(null); // a set in the player carries its own sound
         if (hlsInstance) {
             hlsInstance.destroy();
             hlsInstance = null;
