@@ -3820,6 +3820,7 @@
             var aAt = null, aLast = null, aAim = 0;  // a set: where the <audio> is to start once loaded; where the sound was last; last re-aim
             var hiddenAt = 0, visibleAt = 0, playReq = 0, pauseReq = 0, guessedPause = 0, vBlessed = false, vTouch = 0;
             var cc = null, byCc = {}, hold = 0, aDate = null;
+            var aStart = null, pl = {}, plMax = -1, plBusy = false, plAt = 0;   // the live copy's exact start date, and its playlist
             var frame = video.closest('#player-container') || video.parentNode;
             // The picture following the sound. A jump costs the picture `loss` seconds, `far` when the place still
             // has to be downloaded; while it is held still it falls back `gain` seconds a second. All three are
@@ -3854,7 +3855,8 @@
                     ' | ' + (wantPlay ? 'play' : 'pause') + ' | from ' + mode + (needTap ? ' | NEEDS A TAP' : '') + (noClock() ? ' | no clock' : '') + '\n' +
                     'audio: ' + (aud ? (aud.paused ? 'paused' : 'playing') + (aud.muted ? ' muted' : ' SOUND') + ' rs' + aud.readyState + ' ' + aud.currentTime.toFixed(1) + 's' : 'none') +
                     ' | video: ' + (video.paused ? 'paused' : 'playing') + (vMuted() ? ' muted' : ' SOUND') + ' rs' + video.readyState + ' ' + lat + '\n' +
-                    'picture vs sound: ' + (F.d === null ? '-' : Math.round(F.d * 1000) + ' ms') + ' | jump ' + F.loss.toFixed(2) + '/' + F.far.toFixed(2) + ' hold ' + F.gain.toFixed(2) +
+                    'picture vs sound: ' + (F.d === null ? '-' : Math.round(F.d * 1000) + ' ms') +
+                    (live && aStart ? ' | start ' + (aStart.t0 === null ? 'whole s' : (aStart.t0 >= aStart.g ? '+' : '') + Math.round(aStart.t0 - aStart.g) + ' ms') : '') + ' | jump ' + F.loss.toFixed(2) + '/' + F.far.toFixed(2) + ' hold ' + F.gain.toFixed(2) +
                     ' | ' + document.visibilityState + (wake ? ' | screen kept on' : '') + ' | hls.js ' + (Hls.version || '?') + (window.ManagedMediaSource ? ' mms' : ' mse') + '\n' +
                     LOG.slice(-14).join('\n');
             }
@@ -3949,10 +3951,11 @@
             // Load the copy afresh: the stream from its present, a set from where it is
             function loadAudio() {
                 if (vod) aAt = setPlace();
+                if (live) getPlaylist();                           // asked first, so it lists the piece Safari starts from
                 mine.pause = now() + 1000;
                 aud.src = src;
                 try { aud.load(); } catch (e) {}
-                aDate = null; aSeen.n = 0; warmOdd = 0;
+                aDate = null; aStart = null; aSeen.n = 0; warmOdd = 0;
                 unsteady();
             }
             // fresh: from the stream's present (a new load) instead of from where it was paused; a set from its place
@@ -4250,14 +4253,85 @@
                 var d = hls && (hls.latestLevelDetails || (hls.levels && hls.levels[hls.currentLevel] && hls.levels[hls.currentLevel].details));
                 return d && typeof d.edge === 'number' && typeof d.fragmentStart === 'number' ? d : null;
             }
+            // The live copy's playlist: each piece's exact date and length, by its number (kept a few minutes)
+            function getPlaylist() {
+                if (plBusy || !window.fetch) return;
+                var url = src;
+                plBusy = true; plAt = now();
+                fetch(url + (url.indexOf('?') < 0 ? '?' : '&') + '_=' + plAt, { cache: 'no-store' }).then(function(r) {
+                    return r.ok ? r.text() : '';
+                }).then(function(txt) {
+                    plBusy = false;
+                    var m = /#EXT-X-MEDIA-SEQUENCE:(\d+)/.exec(txt);
+                    if (!m || url !== src) return;
+                    var n = +m[1], date = NaN, dur = NaN, got = [];
+                    txt.split('\n').forEach(function(line) {
+                        line = line.trim();
+                        if (line.indexOf('#EXT-X-PROGRAM-DATE-TIME:') === 0) date = Date.parse(line.slice(25));
+                        else if (line.indexOf('#EXTINF:') === 0) dur = parseFloat(line.slice(8));
+                        else if (line && line.charAt(0) !== '#') {
+                            if (isFinite(date) && dur > 0) got.push([n, date, dur]);
+                            n++; date = NaN; dur = NaN;
+                        }
+                    });
+                    if (!got.length) return;
+                    if (got[got.length - 1][0] < plMax) pl = {};    // numbered afresh
+                    got.forEach(function(p) { pl[p[0]] = { date: p[1], dur: p[2] }; });
+                    plMax = Math.max(plMax, got[got.length - 1][0]);
+                    for (var k in pl) if (+k < plMax - 60) delete pl[k];
+                }, function() { plBusy = false; });
+            }
+            // The exact date at the <audio>'s time 0, in ms. Safari's getStartDate() is rounded to whole seconds;
+            // the copy's playlist dates are exact. Safari puts the first piece of its copy of the playlist at
+            // seekable.start(0) and the others end to end after it, so going from there to the piece under the
+            // playhead gives that piece's place, and its date minus its place is the start date. Tried from every
+            // piece we know as Safari's first: the one that lands within half a second of the rounded date is it
+            // (the next lands about 4 s away). Safari's date stays put when its sound crosses a join in the stream
+            // (tested), so the date found at load is kept until the copy is loaded again.
+            function exactStart(g) {
+                var sk = aud.seekable;
+                if (!sk || !sk.length) return null;
+                var s0 = sk.start(0), ct = aud.currentTime, hit = null;
+                for (var j in pl) {
+                    var k = +j, pos = s0, t0 = null;
+                    while (pl[k]) {
+                        if (ct < pos + pl[k].dur) { t0 = pl[k].date - pos * 1000; break; }
+                        pos += pl[k].dur; k++;
+                    }
+                    if (t0 === null || Math.abs(t0 - g) > 530) continue;
+                    if (hit !== null && Math.abs(hit - t0) > 30) return null;   // two fit: no guessing
+                    hit = t0;
+                }
+                return hit;
+            }
+            // The live sound's start date: exact once its playlist confirms it; until then Safari's rounded one
+            function startDate() {
+                var g;
+                try { g = aud.getStartDate().getTime(); } catch (e) { return null; }
+                if (!isFinite(g)) return null;
+                if (!aStart || aStart.g !== g) aStart = { g: g, t0: null, tries: 0, was: aStart ? aStart.t0 : null, said: false };
+                var s = aStart;
+                if (s.t0 !== null) return s.t0;
+                var t0 = exactStart(g);
+                if (t0 !== null) {
+                    s.t0 = t0;
+                    if (s.was === null || Math.abs(t0 - s.was) > 1) log('sound: start date from its playlist, ' + Math.abs(Math.round(t0 - g)) + ' ms ' + (t0 >= g ? 'after' : 'before') + ' Safari\'s rounded one');
+                    return t0;
+                }
+                if (!plBusy && now() - plAt > 2000 && s.tries < 3) { s.tries++; getPlaylist(); }
+                // The rounded date flipped over while the sound stayed in the same stretch: the exact one still fits
+                if (s.was !== null && Math.abs(s.was - g) <= 530) return s.was;
+                if (plBusy && now() - plAt < 4000) return null;    // its playlist is on the way
+                if (!s.said && s.tries >= 3) { s.said = true; log('sound: no exact start date, whole seconds as Safari gives them'); }
+                return g;
+            }
             // How far the picture is ahead of the sound, in seconds and wrapped to ±373 s; null when unknown
             function offset() {
                 if (vod) return aud && aud.readyState >= 1 ? video.currentTime - aud.currentTime : null;   // a set: their times match
                 var m = cc === null ? null : byCc[cc];
                 if (!m || !aud) return null;
-                var date;
-                try { date = aud.getStartDate().getTime(); } catch (e) { return null; }
-                if (!isFinite(date)) return null;
+                var date = startDate();
+                if (date === null) return null;
                 if (aDate !== null && Math.abs(date - aDate) > 50) hold = now() + 3000;   // the sound crossed a join in the stream
                 aDate = date;
                 var v = m.base * (90000 / m.scale) + video.currentTime * 90000;
@@ -4514,6 +4588,7 @@
                 return {
                     live: live, vod: vod, src: src, sound: sound, wantPlay: wantPlay, mode: mode, needTap: needTap, blind: blind, d: F.d, steady: F.n >= 2,
                     loss: F.loss, far: F.far, gain: F.gain, jumps: F.jumps.length, frozen: !!F.frozen, awake: !!wake, aLast: aLast,
+                    start: aStart ? { g: aStart.g, t0: aStart.t0 } : null,
                     audio: aud ? { paused: aud.paused, muted: aud.muted, ready: aud.readyState, t: aud.currentTime, src: !!aud.getAttribute('src'), error: aud.error ? aud.error.code : 0, seeking: aud.seeking } : null,
                     video: { paused: video.paused, muted: vMuted(), rate: video.playbackRate, ready: video.readyState, seeking: video.seeking, t: video.currentTime },
                     log: LOG.slice()
