@@ -243,6 +243,10 @@
 
         /* The native video controls cover the bottom of the frame while the player is paused
            or the pointer is active over it; fade the bottom overlays out of their way then */
+        #current-track img {
+            width: 2.6em; height: 2.6em; margin-right: .7em;
+            border-radius: 4px; object-fit: cover; vertical-align: middle;
+        }
         #ticker, #current-track {
             transition: opacity 0.25s ease;
         }
@@ -3653,7 +3657,7 @@
         var ms = 'mediaSession' in navigator ? navigator.mediaSession : null;
         var LOGO = 'https://ronautradio.la/assets/favicon.png';
         var EVENTS = ['play', 'playing', 'pause', 'waiting', 'seeked', 'ratechange', 'durationchange', 'loadedmetadata'];
-        var video = null, seekable = false, art = null, meta = null, shown = '';
+        var video = null, seekable = false, art = null, meta = null, song = null, shown = '';
 
         function setHandler(action, fn) {
             try { ms.setActionHandler(action, fn); } catch (e) {} // not every browser knows every action
@@ -3676,14 +3680,17 @@
         }
         function show() {
             if (!meta || !window.MediaMetadata) return;
-            var key = meta.title + '|' + meta.artist + '|' + art;
+            // While a known song of the set plays, it stands in front and the set becomes the album
+            var title = song ? song.title : meta.title, artist = song ? song.artist || meta.title : meta.artist;
+            var album = song ? meta.title + ' · Ronaut Radio' : 'Ronaut Radio', pic = song && song.art || art;
+            var key = title + '|' + artist + '|' + album + '|' + pic;
             if (key === shown) return; // now-playing rewrites the same title every 10s
             shown = key;
             ms.metadata = new MediaMetadata({
-                title: meta.title,
-                artist: meta.artist,
-                album: 'Ronaut Radio',
-                artwork: art ? [{ src: art, type: 'image/jpeg' }] : [{ src: LOGO, sizes: '512x512', type: 'image/png' }]
+                title: title,
+                artist: artist,
+                album: album,
+                artwork: pic ? [{ src: pic, type: 'image/jpeg' }] : [{ src: LOGO, sizes: '512x512', type: 'image/png' }]
             });
         }
         return {
@@ -3694,6 +3701,7 @@
                 if (video) EVENTS.forEach(function(e) { video.removeEventListener(e, sync); });
                 video = v;
                 seekable = !!vod;
+                song = null; // the stream's song says nothing about a pick or a set
                 EVENTS.forEach(function(e) { v.addEventListener(e, sync); });
                 var unmute = !!(opts && opts.unmute);
                 setHandler('play', function() {
@@ -3729,6 +3737,12 @@
             metadata: function(title, artist) {
                 if (!ms) return;
                 meta = { title: title || 'Ronaut Radio', artist: artist || 'Los Angeles • Vinyl Only' };
+                show();
+            },
+            // the song on air { title, artist, art }, or null when there is none or nobody knows it
+            song: function(s) {
+                if (!ms) return;
+                song = s && s.title ? s : null;
                 show();
             },
             // playing or paused, read again (RonautBg: the sound changed without the picture doing so)
@@ -5191,6 +5205,12 @@
                     var seekBarEl = document.getElementById('mini-seek-bar');
                     var timeEl = document.getElementById('mini-time-display');
 
+                    // The song on air with its cover, for the lock screen and the line under the picture
+                    var ct = currentMode === 'live' ? null : data.current_track;
+                    var ctArtist = ct && ct.artists && ct.artists.length > 0 ? ct.artists[0] : '';
+                    var ctArt = ct && /^https:\/\//.test(ct.artwork || '') ? ct.artwork : null;
+                    RonautMedia.song(ct && ct.title ? { title: ct.title, artist: ctArtist, art: ctArt } : null);
+
                     if (currentMode === 'live') {
                         liveBadge.classList.add('active');
                         liveBadge.style.display = 'flex';
@@ -5233,10 +5253,19 @@
                         }
                         // Show current track (artist/title within the set)
                         if (currentTrackEl) {
-                            var ct = data.current_track;
                             if (ct && ct.title) {
-                                var artist = ct.artists && ct.artists.length > 0 ? ct.artists[0] : '';
-                                currentTrackEl.textContent = artist ? '♪ ' + artist + ' — ' + ct.title : '♪ ' + ct.title;
+                                var ctLine = (ctArt ? '' : '♪ ') + (ctArtist ? ctArtist + ' — ' : '') + ct.title;
+                                if (currentTrackEl.dataset.song !== ctLine + ctArt) {
+                                    currentTrackEl.dataset.song = ctLine + ctArt;
+                                    currentTrackEl.textContent = ctLine;
+                                    if (ctArt) {
+                                        var cover = new Image();
+                                        cover.alt = '';
+                                        cover.onerror = function() { this.remove(); };
+                                        cover.src = ctArt;
+                                        currentTrackEl.prepend(cover);
+                                    }
+                                }
                                 currentTrackEl.style.display = 'block';
                             } else {
                                 currentTrackEl.style.display = 'none';
